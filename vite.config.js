@@ -54,7 +54,8 @@ export default defineConfig({
           '**/opencv/**',
           '**/tesseract/**',
           '**/models/**',
-          '**/fonts/**'
+          '**/fonts/**',
+          '**/assets/lazy-*.js'
         ],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
@@ -62,12 +63,15 @@ export default defineConfig({
         navigateFallback: '/index.html',
         runtimeCaching: [
           {
-            urlPattern: ({ url }) => url.pathname.startsWith('/opencv/') || url.pathname.startsWith('/tesseract/'),
+            urlPattern: ({ url }) =>
+              url.pathname.startsWith('/opencv/') ||
+              url.pathname.startsWith('/tesseract/') ||
+              url.pathname.startsWith('/assets/lazy-'),
             handler: 'CacheFirst',
             options: {
               cacheName: 'digitalizar-offline-engines',
               expiration: {
-                maxEntries: 12,
+                maxEntries: 20,
                 maxAgeSeconds: 60 * 60 * 24 * 365
               },
               cacheableResponse: {
@@ -112,6 +116,23 @@ export default defineConfig({
   ],
   build: {
     target: ['es2022', 'safari16', 'chrome109'],
-    sourcemap: false
+    sourcemap: false,
+    chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'lazy-fontkit',
+              test: /node_modules[\\/]@pdf-lib[\\/]fontkit/
+            },
+            {
+              name: 'lazy-pdflib',
+              test: /node_modules[\\/](pdf-lib|@pdf-lib[\\/]standard-fonts|@pdf-lib[\\/]upng|pako)/
+            }
+          ]
+        }
+      }
+    }
   }
 });

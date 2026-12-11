@@ -164,16 +164,31 @@ async function run() {
     await page.waitForSelector('[data-testid="folder-row"]');
     await page.click('[data-testid="folders-back"]');
 
-    // Navega para Câmera -> Editor -> Home -> Configurações -> Privacidade
+    // Rodapé discreto presente na Home com texto exato e sem overflow horizontal
+    const homeFooterText = (await page.textContent('[data-testid="app-footer"]'))?.trim();
+    assert.equal(homeFooterText, 'Copyright © Jhamad', 'Rodapé da Home deve exibir "Copyright © Jhamad"');
+
+    // Navega para Câmera -> Home -> Configurações -> Privacidade
     await page.click('[data-testid="btn-scan"]');
     await page.waitForSelector('[data-testid="camera-stage"]');
+    assert.equal(await page.locator('[data-testid="app-footer"]').count(), 0, 'Rodapé não deve aparecer na Câmera');
     await page.click('[data-testid="camera-back"]');
 
     await page.click('[data-testid="nav-settings"]');
     await page.waitForSelector('[data-testid="offline-cache-card"]');
     await page.waitForSelector('[data-testid="storage-card"]');
+    assert.equal(
+      (await page.textContent('[data-testid="app-footer"]'))?.trim(),
+      'Copyright © Jhamad',
+      'Rodapé deve aparecer em Configurações'
+    );
     await page.click('[data-testid="settings-privacy-btn"]');
     await page.waitForSelector('[data-testid="privacy-summary"]');
+    assert.equal(
+      (await page.textContent('[data-testid="app-footer"]'))?.trim(),
+      'Copyright © Jhamad',
+      'Rodapé deve aparecer em Privacidade'
+    );
     await page.click('[data-testid="privacy-back"]');
 
     // Insere um documento com Blob binário real no IndexedDB do Chromium e testa fluxo Home -> Busca -> Viewer -> Exclusão
@@ -238,9 +253,10 @@ async function run() {
     await page.fill('[data-testid="home-search"]', 'matricula');
     assert.equal(await page.locator('[data-testid="doc-card"]').count(), 1);
 
-    // Abre Viewer e exclui documento
+    // Abre Viewer e exclui documento (confirmando ausência do rodapé no Visualizador)
     await page.click('[data-testid="doc-card"]');
     await page.waitForSelector('[data-testid="viewer-title"]');
+    assert.equal(await page.locator('[data-testid="app-footer"]').count(), 0, 'Rodapé não deve aparecer no Visualizador');
     await page.click('[data-testid="viewer-delete"]');
     await page.waitForSelector('[data-testid="empty-docs"]');
 

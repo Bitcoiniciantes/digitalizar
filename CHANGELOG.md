@@ -1,6 +1,14 @@
 # Changelog (`CHANGELOG.md`)
 
-## Fase 3 — OCR Local em Português 100% Self-Hosted *(Concluída — aguardando aprovação para push)*
+## Fase 4 — PDF Normal e Pesquisável Sob Demanda *(Concluída — aguardando aprovação para push)*
+
+* Integrados `pdf-lib@1.17.1`, `@pdf-lib/fontkit@1.1.1` (lazy-loaded em chunks `lazy-pdflib` e `lazy-fontkit` fora do precache inicial — App Shell `302,29 KiB`) e `public/fonts/Roboto-Regular.ttf` (`503,0 KB`, fora do precache via `globIgnores` e incluído em "Preparar uso offline").
+* Implementados [searchablePdf.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/pdf/searchablePdf.js) e [pdfExport.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/pdf/pdfExport.js) com geração estritamente sob demanda (zero PDF salvo no IndexedDB), largura ancorada em A4 (`595,28 pt`) com altura dinâmica proporcional por página (D3) e conversão automática de WebP → JPEG quando necessário.
+* Camada invisível de texto selecionável usando estado gráfico isolado `q ... Q`, operador nativo `3 Tr` (nunca `opacity: 0`) e escala horizontal `Tz` medida por `font.widthOfTextAtSize()`.
+* Trava D5 validada com `pdfjs-dist`: `Roboto-Regular.ttf` com `subset: true` preservou 100% da acentuação PT-BR e coordenadas dentro da página em testes unitários e E2E completos (OCR real → PDF baixado → `pdfjs-dist`, `0` requisições externas).
+* Fluxo no Visualizador com botões **"PDF Normal"** e **"PDF Pesquisável"**, detectando ausência de OCR e oferecendo **"Rodar OCR e gerar PDF"** em 1 toque.
+
+## Fase 3 — OCR Local em Português 100% Self-Hosted *(Concluída e enviada ao GitHub)*
 
 * Integrado `tesseract.js@7.0.0` + `tesseract.js-core@7.0.0` (builds WASM single-thread LSTM sem `SharedArrayBuffer`) 100% self-hosted em `public/tesseract/` (sincronizados via `scripts/sync-assets.mjs`).
 * Adicionados modelos oficiais `tessdata_fast` em `public/models/`: `por.traineddata.gz` (`0,95 MB`) e `eng.traineddata.gz` (`1,87 MB`), ambos fora do precache inicial (`globIgnores`).

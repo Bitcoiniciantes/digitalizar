@@ -91,7 +91,7 @@ export function renderSettingsView({
     : 'Estimativa não suportada neste navegador';
 
   const eng = offlineStatus.engines || {};
-  const allCoreReady = Boolean(offlineStatus.appShellReady && eng.opencv && eng.ocrCore && eng.porModel);
+  const allCoreReady = Boolean(offlineStatus.appShellReady && eng.opencv && eng.ocrCore && eng.porModel && eng.pdfFont);
   const offlineBadgeText = allCoreReady
     ? 'Pronto para modo avião'
     : offlineStatus.appShellReady
@@ -154,6 +154,10 @@ export function renderSettingsView({
         <div class="engine-pill">
           <span class="engine-pill__name">Modelo Inglês (opc.)</span>
           <span class="engine-pill__state ${eng.engModel ? 'engine-pill__state--ok' : ''}">${eng.engModel ? 'Em cache' : ocrLang === OCR_LANGUAGES.POR_ENG ? 'A baixar' : 'Desativado'}</span>
+        </div>
+        <div class="engine-pill" style="grid-column: 1 / -1;">
+          <span class="engine-pill__name">Fonte PDF Pesquisável (Roboto TTF — 0,50 MB)</span>
+          <span class="engine-pill__state ${eng.pdfFont ? 'engine-pill__state--ok' : ''}">${eng.pdfFont ? 'Em cache' : 'Sob demanda'}</span>
         </div>
       </div>
       <p class="card__desc">
@@ -229,6 +233,8 @@ export function renderSettingsView({
       </span>
       <span class="privacy-strip__right">${ICONS.chevronRight}</span>
     </button>
+
+    <footer class="app-footer" data-testid="app-footer">Copyright © Jhamad</footer>
   `;
 
   main.addEventListener('click', async (event) => {

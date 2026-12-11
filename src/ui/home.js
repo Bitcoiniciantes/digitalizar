@@ -268,6 +268,8 @@ export function renderHomeView(props) {
       </span>
       <span class="privacy-strip__right">${ICONS.chevronRight}</span>
     </button>
+
+    <footer class="app-footer app-footer--above-dock" data-testid="app-footer">Copyright © Jhamad</footer>
   `;
 
   // Eventos da Home

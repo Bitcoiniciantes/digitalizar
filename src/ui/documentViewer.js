@@ -20,6 +20,12 @@ import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
  *     statusText: string,
  *     error: string
  *   },
+ *   pdfState: {
+ *     generating: boolean,
+ *     message: string,
+ *     needsOcrPrompt: boolean,
+ *     lastPdf: { blob: Blob, filename: string, mode: string, pageCount: number, size: number } | null
+ *   },
  *   urlRegistry: import('../utils/fileUtils.js').ObjectUrlRegistry,
  *   onBack: () => void,
  *   onEditPages: (docId: string) => Promise<void>,
@@ -29,6 +35,10 @@ import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
  *   onRunOcr: (docId: string) => Promise<void>,
  *   onCancelOcr: () => Promise<void>,
  *   onSavePageOcrText: (docId: string, pageId: string, text: string) => Promise<void>,
+ *   onExportPdf: (docId: string, mode: 'normal'|'searchable') => Promise<void>,
+ *   onRunOcrThenPdf: (docId: string) => Promise<void>,
+ *   onDownloadLastPdf: () => void,
+ *   onOpenLastPdf: () => void,
  *   onToast: (msg: string) => void
  * }} props
  */
@@ -37,6 +47,7 @@ export function renderDocumentViewer({
   folders,
   ocrLang,
   ocrState,
+  pdfState,
   urlRegistry,
   onBack,
   onEditPages,
@@ -46,6 +57,10 @@ export function renderDocumentViewer({
   onRunOcr,
   onCancelOcr,
   onSavePageOcrText,
+  onExportPdf,
+  onRunOcrThenPdf,
+  onDownloadLastPdf,
+  onOpenLastPdf,
   onToast
 }) {
   const fragment = document.createDocumentFragment();
@@ -213,7 +228,89 @@ export function renderDocumentViewer({
           })
           .join('');
 
+  const safePdfState = pdfState || { generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
+  const pdfDisabled = ocrState.running || safePdfState.generating || pages.length === 0;
+
+  const pdfNeedsOcrHtml = safePdfState.needsOcrPrompt
+    ? `
+      <div class="card card--warning" data-testid="pdf-needs-ocr-prompt">
+        <p class="card__title">${ICONS.alert} <span>OCR necessário para PDF pesquisável</span></p>
+        <p class="card__desc">
+          Este documento ainda não passou pelo reconhecimento de texto local. Sem o OCR, o PDF não terá camada de texto selecionável.
+        </p>
+        <div class="ocr-actions-row">
+          <button type="button" class="btn btn--primary" data-action="ocr-then-pdf" data-testid="btn-ocr-then-pdf" ${pdfDisabled ? 'disabled' : ''}>
+            ${ICONS.doc}
+            <span>Rodar OCR e gerar PDF</span>
+          </button>
+          <button type="button" class="btn btn--secondary" data-action="export-pdf-normal" ${pdfDisabled ? 'disabled' : ''}>
+            <span>Gerar PDF normal</span>
+          </button>
+        </div>
+      </div>
+    `
+    : '';
+
+  const pdfReadyHtml = safePdfState.lastPdf
+    ? `
+      <div class="card card--accent" data-testid="pdf-ready-banner">
+        <p class="card__title">${ICONS.check} <span>${safePdfState.lastPdf.mode === 'searchable' ? 'PDF Pesquisável' : 'PDF Normal'} pronto</span></p>
+        <p class="card__desc">
+          ${escapeHtml(safePdfState.lastPdf.filename)} • ${safePdfState.lastPdf.pageCount} ${safePdfState.lastPdf.pageCount === 1 ? 'página' : 'páginas'} • ${escapeHtml(formatBytes(safePdfState.lastPdf.size))}
+        </p>
+        <div class="ocr-actions-row">
+          <button type="button" class="btn btn--primary" data-action="download-last-pdf" data-testid="btn-download-last-pdf">
+            ${ICONS.download}
+            <span>Baixar PDF</span>
+          </button>
+          <button type="button" class="btn btn--secondary" data-action="open-last-pdf" data-testid="btn-open-last-pdf">
+            ${ICONS.doc}
+            <span>Visualizar</span>
+          </button>
+        </div>
+      </div>
+    `
+    : '';
+
   main.innerHTML = `
+    <section class="card" data-testid="pdf-export-card">
+      <div class="card__header">
+        <h2 class="card__title">${ICONS.download} <span>Gerar PDF (Sob demanda)</span></h2>
+        <span class="badge">Zero duplicação</span>
+      </div>
+      <p class="card__desc">
+        ${
+          safePdfState.generating
+            ? escapeHtml(safePdfState.message || 'Gerando arquivo PDF localmente...')
+            : 'Os PDFs são montados na hora no seu celular, sem ocupar espaço duplicado no armazenamento.'
+        }
+      </p>
+      <div class="ocr-actions-row">
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-action="export-pdf-normal"
+          data-testid="btn-export-pdf-normal"
+          ${pdfDisabled ? 'disabled' : ''}
+        >
+          ${ICONS.download}
+          <span>PDF Normal</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-action="export-pdf-searchable"
+          data-testid="btn-export-pdf-searchable"
+          ${pdfDisabled ? 'disabled' : ''}
+        >
+          ${ICONS.doc}
+          <span>PDF Pesquisável</span>
+        </button>
+      </div>
+      ${pdfNeedsOcrHtml}
+      ${pdfReadyHtml}
+    </section>
+
     <section class="card card--accent" data-testid="ocr-card">
       <div class="card__header">
         <h2 class="card__title">${ICONS.doc} <span>Texto OCR (100% Local)</span></h2>
@@ -303,6 +400,16 @@ export function renderDocumentViewer({
       await onRunOcr(doc.id);
     } else if (action === 'cancel-ocr') {
       await onCancelOcr();
+    } else if (action === 'export-pdf-normal') {
+      await onExportPdf(doc.id, 'normal');
+    } else if (action === 'export-pdf-searchable') {
+      await onExportPdf(doc.id, 'searchable');
+    } else if (action === 'ocr-then-pdf') {
+      await onRunOcrThenPdf(doc.id);
+    } else if (action === 'download-last-pdf') {
+      onDownloadLastPdf();
+    } else if (action === 'open-last-pdf') {
+      onOpenLastPdf();
     } else if (action === 'copy-all-ocr') {
       const allText = Array.from(main.querySelectorAll('[data-ocr-input]'))
         .map((el) => el.value.trim())

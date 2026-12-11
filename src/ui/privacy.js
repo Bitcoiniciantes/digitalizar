@@ -72,6 +72,8 @@ export function renderPrivacyView({ onBack, onOpenInstallGuide }) {
         <span>Abrir guia de instalação</span>
       </button>
     </section>
+
+    <footer class="app-footer" data-testid="app-footer">Copyright © Jhamad</footer>
   `;
 
   main.addEventListener('click', (event) => {

@@ -55,6 +55,7 @@ export async function getOfflineCacheStatus() {
   let hasOcrCore = false;
   let hasPorModel = false;
   let hasEngModel = false;
+  let hasPdfFont = false;
 
   if (cacheSupported) {
     try {
@@ -70,6 +71,7 @@ export async function getOfflineCacheStatus() {
           if (path.includes('/tesseract/tesseract-core')) hasOcrCore = true;
           if (path.includes('/models/por.traineddata')) hasPorModel = true;
           if (path.includes('/models/eng.traineddata')) hasEngModel = true;
+          if (path.includes('/fonts/Roboto-Regular.ttf')) hasPdfFont = true;
         }
       }
     } catch {
@@ -90,7 +92,8 @@ export async function getOfflineCacheStatus() {
       opencv: hasOpenCV,
       ocrCore: hasOcrWorker && hasOcrCore,
       porModel: hasPorModel,
-      engModel: hasEngModel
+      engModel: hasEngModel,
+      pdfFont: hasPdfFont
     }
   };
 }
@@ -168,11 +171,19 @@ export async function prepareOfflineUsage(options = {}) {
     await ensureCached(modelCache, '/models/por.traineddata.gz');
 
     if (includeEnglish) {
-      report(92, 'Baixando modelo opcional de Inglês (1,87 MB)...');
+      report(88, 'Baixando modelo opcional de Inglês (1,87 MB)...');
       await ensureCached(modelCache, '/models/eng.traineddata.gz');
     }
+
+    const fontCache = await caches.open(OFFLINE_CACHE_NAMES.FONTS);
+    report(92, 'Baixando fonte TTF para PDF pesquisável (0,50 MB)...');
+    await ensureCached(fontCache, '/fonts/Roboto-Regular.ttf');
+
+    // Pré-carrega os chunks lazy do gerador de PDF para que o Workbox CacheFirst os fixe offline
+    report(97, 'Preparando motor local de PDF...');
+    await Promise.all([import('pdf-lib'), import('@pdf-lib/fontkit')]).catch(() => {});
   }
 
-  report(100, 'App, OpenCV e OCR em Português prontos para modo avião!');
+  report(100, 'App, OpenCV, OCR e fonte PDF prontos para modo avião!');
   return getOfflineCacheStatus();
 }

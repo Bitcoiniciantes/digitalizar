@@ -1503,4 +1503,22 @@ select:focus-visible {
   color: var(--accent-strong);
 }
 
+/* Rodapé discreto (exibido apenas no fim da área rolável de Home, Configurações e Privacidade) */
+.app-footer {
+  margin-top: auto;
+  padding: 14px 8px calc(16px + var(--safe-bottom));
+  text-align: center;
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--text-soft);
+  letter-spacing: 0.01em;
+  width: 100%;
+  max-width: 100%;
+  overflow-wrap: break-word;
+}
+
+.app-footer--above-dock {
+  padding-bottom: 18px;
+}
+
 

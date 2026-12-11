@@ -64,8 +64,8 @@ Este documento registra as decisões arquiteturais definitivas do projeto **Digi
 
 ## D5 — Fonte TTF UTF-8 para PDF Pesquisável
 
-* **Fonte aprovada:** `Roboto-Regular.ttf` (Apache-2.0, `~503 KB` em `public/fonts/`), incorporada via `@pdf-lib/fontkit`.
-* **Subsetting:** iniciar com `{ subset: true }` (adicionando ~15–30 KB por PDF gerado). Na Fase 4, o teste automatizado com `pdfjs-dist` validará explicitamente extração de acentos e símbolos PT-BR (`ç, ã, õ, á, é, í, ó, ú, â, ê, ô, à, º, ª, R$`). Caso qualquer falha de mapeamento Unicode ocorra com subsetting, aplicar fallback determinístico para `{ subset: false }`.
+* **Fonte aprovada:** `Roboto-Regular.ttf` (Apache-2.0, `503,0 KB` em `public/fonts/`), incorporada via `@pdf-lib/fontkit`.
+* **Subsetting (validado na Fase 4):** mantido `{ subset: true }`. Validado objetivamente via `pdfjs-dist` que a tabela `/ToUnicode` preserva 100% dos caracteres acentuados em português (`ç, ã, õ, á, é, ê, í, ó, ô, ú`, maiúsculas e minúsculas), mantendo o PDF leve sem necessidade de fallback para `{ subset: false }`.
 
 ---
 

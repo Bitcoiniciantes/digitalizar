@@ -25,6 +25,7 @@ import { getOfflineCacheStatus, prepareOfflineUsage } from './pwa/offlineAssets.
 import { processGalleryFiles } from './camera/galleryService.js';
 import { ScanSession } from './scanner/scanner.js';
 import { OCR_LANGUAGES, OcrRunner } from './ocr/ocrEngine.js';
+import { generateDocumentPdfBlob, hasSearchableOcrData, triggerPdfDownload } from './pdf/pdfExport.js';
 import { ObjectUrlRegistry } from './utils/fileUtils.js';
 
 import { renderHomeView } from './ui/home.js';
@@ -60,6 +61,12 @@ const state = {
     percent: 0,
     statusText: '',
     error: ''
+  },
+  pdfState: {
+    generating: false,
+    message: '',
+    needsOcrPrompt: false,
+    lastPdf: null
   },
   homeBusyMessage: '',
   documents: [],
@@ -158,6 +165,10 @@ async function navigate(view, params = {}) {
     state.ocrState = { running: false, percent: 0, statusText: '', error: '' };
   }
 
+  if (state.view === 'viewer' && view !== 'viewer') {
+    state.pdfState = { generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
+  }
+
   cleanupCurrentView();
 
   if (view === 'camera' && params.resetSession !== false && state.view === 'home') {
@@ -185,6 +196,7 @@ async function navigate(view, params = {}) {
     state.folders = await listFolders();
   } else if (view === 'viewer' && params.docId) {
     state.ocrState = { running: false, percent: 0, statusText: '', error: '' };
+    state.pdfState = { generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
     const [bundle, folders] = await Promise.all([getDocumentWithPages(params.docId), listFolders()]);
     state.currentDocBundle = bundle;
     state.folders = folders;
@@ -254,6 +266,94 @@ async function handleRunOcr(docId) {
 async function handleCancelOcr() {
   if (!ocrRunner.isRunning) return;
   await ocrRunner.cancel();
+}
+
+async function handleExportPdf(docId, mode) {
+  if (state.pdfState.generating || ocrRunner.isRunning) return;
+
+  const bundle = await getDocumentWithPages(docId);
+  if (!bundle || bundle.pages.length === 0) {
+    showToast('Nenhuma página disponível para gerar PDF.');
+    return;
+  }
+
+  // Se o usuário pediu PDF pesquisável mas o documento ainda não passou pelo OCR, orienta claramente
+  if (mode === 'searchable' && !hasSearchableOcrData(bundle)) {
+    state.pdfState = {
+      ...state.pdfState,
+      needsOcrPrompt: true
+    };
+    render();
+    return;
+  }
+
+  state.pdfState = {
+    generating: true,
+    message: mode === 'searchable' ? 'Gerando PDF pesquisável...' : 'Gerando PDF normal...',
+    needsOcrPrompt: false,
+    lastPdf: null
+  };
+  render();
+
+  try {
+    const generated = await generateDocumentPdfBlob(bundle, {
+      mode,
+      onProgress: ({ message }) => {
+        state.pdfState.message = message;
+      }
+    });
+
+    state.pdfState = {
+      generating: false,
+      message: '',
+      needsOcrPrompt: false,
+      lastPdf: generated
+    };
+    triggerPdfDownload(generated.blob, generated.filename);
+    showToast(
+      mode === 'searchable'
+        ? `PDF pesquisável gerado (${generated.totalWordsEmbedded} palavras)!`
+        : 'PDF normal gerado com sucesso!'
+    );
+    render();
+  } catch (error) {
+    state.pdfState = {
+      generating: false,
+      message: '',
+      needsOcrPrompt: false,
+      lastPdf: null
+    };
+    showToast(error?.message || 'Erro ao gerar arquivo PDF.');
+    render();
+  }
+}
+
+async function handleRunOcrThenPdf(docId) {
+  state.pdfState.needsOcrPrompt = false;
+  await handleRunOcr(docId);
+  if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
+    if (hasSearchableOcrData(state.currentDocBundle)) {
+      await handleExportPdf(docId, 'searchable');
+    } else if (!state.ocrState.error) {
+      showToast('OCR concluído sem palavras detectadas. Gerando PDF normal.');
+      await handleExportPdf(docId, 'normal');
+    }
+  }
+}
+
+function handleDownloadLastPdf() {
+  const last = state.pdfState.lastPdf;
+  if (!last) return;
+  triggerPdfDownload(last.blob, last.filename);
+}
+
+function handleOpenLastPdf() {
+  const last = state.pdfState.lastPdf;
+  if (!last) return;
+  const pdfUrl = urlRegistry.create(last.blob);
+  if (pdfUrl) {
+    window.open(pdfUrl, '_blank', 'noopener');
+  }
 }
 
 async function handleImportFromHomeGallery(files) {
@@ -450,6 +550,7 @@ function render() {
         folders: state.folders,
         ocrLang: state.ocrLang,
         ocrState: state.ocrState,
+        pdfState: state.pdfState,
         urlRegistry,
         onBack: () => navigate('home'),
         onEditPages: async (docId) => {
@@ -486,6 +587,10 @@ function render() {
           showToast('Texto editado salvo e indexado para busca!');
           render();
         },
+        onExportPdf: handleExportPdf,
+        onRunOcrThenPdf: handleRunOcrThenPdf,
+        onDownloadLastPdf: handleDownloadLastPdf,
+        onOpenLastPdf: handleOpenLastPdf,
         onToast: showToast
       });
       break;
