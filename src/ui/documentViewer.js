@@ -13,6 +13,7 @@ import { escapeHtml, formatBytes, formatDatePtBr } from '../utils/fileUtils.js';
  *   folders: Array<object>,
  *   urlRegistry: import('../utils/fileUtils.js').ObjectUrlRegistry,
  *   onBack: () => void,
+ *   onEditPages: (docId: string) => Promise<void>,
  *   onRename: (docId: string, title: string) => Promise<void>,
  *   onChangeFolder: (docId: string, folderId: string|null) => Promise<void>,
  *   onDelete: (docId: string) => Promise<void>
@@ -23,6 +24,7 @@ export function renderDocumentViewer({
   folders,
   urlRegistry,
   onBack,
+  onEditPages,
   onRename,
   onChangeFolder,
   onDelete
@@ -64,6 +66,9 @@ export function renderDocumentViewer({
       <h1 class="top-bar__title" data-testid="viewer-title">${escapeHtml(doc.title)}</h1>
     </div>
     <div class="top-bar__actions">
+      <button type="button" class="icon-btn icon-btn--accent" data-action="edit-pages" aria-label="Editar páginas" data-testid="viewer-edit-pages">
+        ${ICONS.edit}
+      </button>
       <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Excluir documento" data-testid="viewer-delete">
         ${ICONS.trash}
       </button>
@@ -73,6 +78,10 @@ export function renderDocumentViewer({
   header.addEventListener('click', async (event) => {
     if (event.target.closest('[data-action="back"]')) {
       onBack();
+      return;
+    }
+    if (event.target.closest('[data-action="edit-pages"]')) {
+      await onEditPages(doc.id);
       return;
     }
     if (event.target.closest('[data-action="delete"]')) {

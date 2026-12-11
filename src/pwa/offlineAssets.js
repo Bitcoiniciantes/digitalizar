@@ -94,7 +94,7 @@ export async function prepareOfflineUsage(onProgress) {
     }
   }
 
-  report(45, 'Confirmando arquivos essenciais do aplicativo...');
+  report(35, 'Confirmando arquivos essenciais do aplicativo...');
   const coreUrls = ['/', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
   if (typeof caches !== 'undefined') {
     const cache = await caches.open('digitalizar-shell-manual');
@@ -108,8 +108,22 @@ export async function prepareOfflineUsage(onProgress) {
         // Ignora falhas individuais em dev
       }
     }
+
+    report(65, 'Baixando motor de imagem OpenCV 4.10 (9,9 MB)...');
+    const engineCache = await caches.open(OFFLINE_CACHE_NAMES.ENGINES);
+    const existingCv = await engineCache.match('/opencv/opencv.js');
+    if (!existingCv) {
+      try {
+        const cvRes = await fetch('/opencv/opencv.js');
+        if (cvRes.ok) {
+          await engineCache.put('/opencv/opencv.js', cvRes.clone());
+        }
+      } catch {
+        // Ignora se não disponível no servidor dev
+      }
+    }
   }
 
-  report(100, 'App Shell pronto para uso offline.');
+  report(100, 'App Shell e motor OpenCV prontos para uso offline.');
   return getOfflineCacheStatus();
 }

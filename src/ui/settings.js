@@ -113,8 +113,9 @@ export function renderSettingsView({
         <span class="badge ${offlineStatus.appShellReady ? 'badge--accent' : ''}">${escapeHtml(offlineBadgeText)}</span>
       </div>
       <p class="card__desc">
-        Arquivos em cache local: <strong>${offlineStatus.cachedEntriesCount}</strong>.
-        Motores locais (OpenCV 4.10 e OCR WASM single-thread PT-BR) serão integrados nas Fases 2 e 3 sem dependência de SharedArrayBuffer.
+        Arquivos em cache local: <strong>${offlineStatus.cachedEntriesCount}</strong> •
+        OpenCV 4.10: <strong>${offlineStatus.engines?.opencv ? 'Em cache' : 'Sob demanda (9,9 MB)'}</strong>.
+        O motor OCR WASM single-thread PT-BR entra na Fase 3 (sem dependência de SharedArrayBuffer).
       </p>
       ${offlineMessage ? `<p class="card__desc" style="color: var(--accent-strong);">${escapeHtml(offlineMessage)}</p>` : ''}
       <button

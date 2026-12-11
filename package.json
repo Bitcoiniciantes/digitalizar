@@ -5,15 +5,20 @@
   "type": "module",
   "description": "Digitalizar — Aplicativo PWA 100% mobile e local para digitalização de documentos com privacidade absoluta.",
   "scripts": {
+    "sync-assets": "node scripts/sync-assets.mjs",
+    "postinstall": "node scripts/sync-assets.mjs",
+    "predev": "node scripts/sync-assets.mjs",
     "dev": "vite --host",
+    "prebuild": "node scripts/sync-assets.mjs",
     "build": "vite build",
     "preview": "vite preview --host --port 4173",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "node tests/e2e/run-phase1-e2e.mjs"
+    "test:e2e": "node tests/e2e/run-phase1-e2e.mjs",
+    "test:e2e:phase2": "node tests/e2e/run-phase2-e2e.mjs"
   },
-  "dependencies": {},
   "devDependencies": {
+    "@techstark/opencv-js": "4.10.0-release.1",
     "fake-indexeddb": "^6.2.5",
     "playwright": "^1.59.1",
     "vite": "^8.4.2",

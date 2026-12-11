@@ -1,6 +1,16 @@
 # Changelog (`CHANGELOG.md`)
 
-## Fase 1 — Estrutura, PWA, Guia de Instalação (4.10) e Interface Mobile *(Concluída)*
+## Fase 2 — Câmera, Captura, OpenCV 4.10 Local, Filtros e Multipágina *(Concluída — aguardando aprovação para push)*
+
+* Adicionado `public/_headers` para Cloudflare Pages e enviado commit da Fase 1 (`eb96b86`) para `main` no GitHub.
+* `globIgnores` no Workbox garantindo que `/opencv/**`, `/tesseract/**`, `/models/**` e `/fonts/**` nunca entrem no precache inicial (App Shell `254,81 KiB`).
+* Redimensionamento preventivo (`<= 2200px`) respeitando orientação EXIF (`createImageBitmap` com `imageOrientation: 'from-image'` + parser EXIF de fallback).
+* Câmera traseira WebRTC (`<video playsinline autoplay muted>` + captura via `<canvas>`), botão de fallback para câmera nativa (`capture="environment"`) e importação múltipla sequencial da galeria.
+* OpenCV `4.10.0-release.1` (`9,90 MB`) self-hosted com lazy loading, correção de `Module.then` do Emscripten e liberação estrita `try/finally .delete()` auditada (`0` vazamentos em `272` alocações).
+* Detecção automática dos 4 cantos pós-captura (e preview ao vivo opcional throttled `<= 480px` a ~3,3 FPS), ajuste manual touch com `touch-action: none` e **lupa flutuante de precisão**.
+* Correção de perspectiva (`warpPerspective`), rotação 90°, 6 filtros obrigatórios (`Otimizado`, `Original`, `Colorido`, `Cinza`, `P&B Texto`, `Alto Contraste`), ajustes manuais não destrutivos (Brilho, Contraste, Nitidez) e fluxo multipágina completo (reordenar, adicionar, excluir e re-editar documentos salvos).
+
+## Fase 1 — Estrutura, PWA, Guia de Instalação (4.10) e Interface Mobile *(Concluída e enviada ao GitHub)*
 
 * Inicialização do projeto Vite 8 + `vite-plugin-pwa` 2.0 (Workbox) com identidade visual autoral **Digitalizar**.
 * Ícones PWA próprios (`192×192`, `512×512`, `maskable 512×512`, `apple-touch-icon 180×180` e `favicon.svg`).

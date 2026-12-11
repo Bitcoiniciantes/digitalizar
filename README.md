@@ -8,10 +8,11 @@ Aplicativo web progressivo (PWA) **100% mobile e 100% local** para digitalizaç�
 * **Privacidade Total:** todos os documentos permanecem no IndexedDB do celular como `Blob` binário (nunca Base64), sem banco remoto, sem login e sem tráfego externo em tempo de execução.
 * **Custo Zero:** hospedagem estática no Cloudflare Pages (cada arquivo estritamente abaixo de 25 MB).
 
-## Stack (Fase 1)
+## Stack (Fases 1 e 2)
 
 * HTML5, CSS3 e JavaScript puro (ES Modules)
-* [Vite](https://vite.dev/) `8.x` + `vite-plugin-pwa` `2.x` (Workbox)
+* [Vite](https://vite.dev/) `8.x` + `vite-plugin-pwa` `2.x` (Workbox com `globIgnores` para ativos pesados)
+* OpenCV.js `4.10.0-release.1` self-hosted (`public/opencv/opencv.js`, lazy loading, liberação `try/finally .delete()`)
 * IndexedDB nativo (`src/database/db.js` e `src/database/documentRepository.js`)
 * Vitest + Playwright para validação automatizada
 
@@ -34,6 +35,7 @@ npm run preview
 ```bash
 npm test
 npm run test:e2e
+npm run test:e2e:phase2
 ```
 
 ## Documentação do Projeto

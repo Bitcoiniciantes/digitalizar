@@ -20,6 +20,8 @@ import {
 } from './database/documentRepository.js';
 import { InstallController } from './pwa/installGuide.js';
 import { getOfflineCacheStatus, prepareOfflineUsage } from './pwa/offlineAssets.js';
+import { processGalleryFiles } from './camera/galleryService.js';
+import { ScanSession } from './scanner/scanner.js';
 import { ObjectUrlRegistry } from './utils/fileUtils.js';
 
 import { renderHomeView } from './ui/home.js';
@@ -32,14 +34,22 @@ import { renderPrivacyView } from './ui/privacy.js';
 import { createInstallModal } from './ui/installModal.js';
 
 const SETTING_BANNER_DISMISSED = 'pwaBannerDismissed';
+const SETTING_LIVE_EDGES = 'liveEdgeDetectionEnabled';
 
 const rootEl = document.getElementById('app');
 const urlRegistry = new ObjectUrlRegistry();
 const installController = new InstallController();
+const scanSession = new ScanSession();
+
+let activeViewCleanup = null;
 
 const state = {
   view: 'home', // 'home' | 'camera' | 'editor' | 'viewer' | 'folders' | 'settings' | 'privacy'
   viewParams: {},
+  editorMode: 'crop', // 'crop' | 'enhance'
+  editorShowSliders: false,
+  liveDetectionEnabled: false,
+  homeBusyMessage: '',
   documents: [],
   folders: [],
   activeFolderId: 'ALL',
@@ -86,6 +96,17 @@ function renderToastOnly() {
   rootEl.appendChild(toast);
 }
 
+function cleanupCurrentView() {
+  if (typeof activeViewCleanup === 'function') {
+    try {
+      activeViewCleanup();
+    } catch {
+      // ignora erro de limpeza isolado
+    }
+    activeViewCleanup = null;
+  }
+}
+
 async function refreshHomeData() {
   const [folders, documents] = await Promise.all([
     listFolders(),
@@ -107,8 +128,23 @@ async function refreshSettingsData() {
 }
 
 async function navigate(view, params = {}) {
+  cleanupCurrentView();
+
+  // Ao iniciar uma nova digitalização a partir da Home, reseta sessão anterior
+  if (view === 'camera' && params.resetSession !== false && state.view === 'home') {
+    scanSession.reset();
+    if (state.activeFolderId && state.activeFolderId !== 'ALL' && state.activeFolderId !== 'NONE') {
+      scanSession.folderId = state.activeFolderId;
+    }
+  }
+
   state.view = view;
   state.viewParams = params;
+
+  if (view === 'editor' && params.mode) {
+    state.editorMode = params.mode;
+    state.editorShowSliders = false;
+  }
 
   if (view === 'home') {
     await refreshHomeData();
@@ -116,6 +152,8 @@ async function navigate(view, params = {}) {
     const [folders, docs] = await Promise.all([listFolders(), listDocuments()]);
     state.folders = folders;
     state.documents = docs;
+  } else if (view === 'editor') {
+    state.folders = await listFolders();
   } else if (view === 'viewer' && params.docId) {
     const [bundle, folders] = await Promise.all([getDocumentWithPages(params.docId), listFolders()]);
     state.currentDocBundle = bundle;
@@ -125,6 +163,65 @@ async function navigate(view, params = {}) {
   }
 
   render();
+}
+
+async function handleImportFromHomeGallery(files) {
+  const fileList = Array.from(files || []);
+  if (fileList.length === 0) return;
+
+  scanSession.reset();
+  if (state.activeFolderId && state.activeFolderId !== 'ALL' && state.activeFolderId !== 'NONE') {
+    scanSession.folderId = state.activeFolderId;
+  }
+
+  state.homeBusyMessage = `Importando ${fileList.length} ${fileList.length === 1 ? 'foto' : 'fotos'}...`;
+  render();
+
+  try {
+    const normalizedList = await processGalleryFiles(fileList, ({ current, total }) => {
+      state.homeBusyMessage = `Otimizando foto ${current} de ${total} (EXIF ≤ 2200px)...`;
+      renderHomeBusyOnly();
+    });
+
+    for (let i = 0; i < normalizedList.length; i++) {
+      state.homeBusyMessage = `Detectando bordas (${i + 1}/${normalizedList.length})...`;
+      renderHomeBusyOnly();
+      await scanSession.addPage(normalizedList[i], { autoProcess: false });
+    }
+
+    state.homeBusyMessage = '';
+    if (scanSession.pageCount > 0) {
+      await navigate('editor', { mode: 'crop' });
+    } else {
+      render();
+    }
+  } catch (error) {
+    state.homeBusyMessage = '';
+    render();
+    showToast(error?.message || 'Erro ao importar imagens da galeria.');
+  }
+}
+
+function renderHomeBusyOnly() {
+  const existing = rootEl.querySelector('[data-el="home-busy"]');
+  if (!state.homeBusyMessage) {
+    if (existing) existing.remove();
+    return;
+  }
+  if (existing) {
+    const textEl = existing.querySelector('[data-el="home-busy-text"]');
+    if (textEl) textEl.textContent = state.homeBusyMessage;
+    return;
+  }
+  const overlay = document.createElement('div');
+  overlay.className = 'busy-overlay';
+  overlay.dataset.el = 'home-busy';
+  overlay.innerHTML = `
+    <div class="spinner" aria-hidden="true"></div>
+    <p class="card__title" data-el="home-busy-text"></p>
+  `;
+  overlay.querySelector('[data-el="home-busy-text"]').textContent = state.homeBusyMessage;
+  rootEl.appendChild(overlay);
 }
 
 function openInstallGuide() {
@@ -164,7 +261,7 @@ async function handlePrepareOffline() {
     state.offlineStatus = await prepareOfflineUsage(({ message }) => {
       state.offlineMessage = message;
     });
-    showToast('Cache offline verificado com sucesso.');
+    showToast('Cache offline preparado com sucesso.');
   } catch (error) {
     state.offlineMessage = error.message || 'Não foi possível preparar o cache offline.';
     showToast(state.offlineMessage);
@@ -186,27 +283,71 @@ async function handleRequestPersistence() {
 }
 
 function render() {
+  cleanupCurrentView();
   // Limpa todas as ObjectURLs da renderização anterior para evitar vazamento de memória no iOS
   urlRegistry.revokeAll();
   rootEl.innerHTML = '';
 
   const installState = installController.getState();
   let viewFragment;
+  let mountFn = null;
 
   switch (state.view) {
-    case 'camera':
-      viewFragment = renderCameraView({
-        mode: state.viewParams.mode || 'camera',
-        onBack: () => navigate('home'),
-        onOpenEditorPreview: () => navigate('editor')
+    case 'camera': {
+      const cam = renderCameraView({
+        session: scanSession,
+        urlRegistry,
+        liveDetectionEnabled: state.liveDetectionEnabled,
+        onToggleLiveDetection: async (enabled) => {
+          state.liveDetectionEnabled = enabled;
+          await setSetting(SETTING_LIVE_EDGES, enabled);
+        },
+        onBack: () => {
+          if (scanSession.pageCount > 0 && state.viewParams.returnToEditor) {
+            navigate('editor', { mode: 'enhance' });
+          } else {
+            navigate('home');
+          }
+        },
+        onGoToEditor: (mode = 'crop') => navigate('editor', { mode }),
+        onToast: showToast
       });
+      viewFragment = cam.fragment;
+      mountFn = cam.mount;
+      activeViewCleanup = cam.cleanup;
       break;
+    }
 
-    case 'editor':
-      viewFragment = renderEditorView({
-        onBack: () => navigate('home')
+    case 'editor': {
+      const ed = renderEditorView({
+        session: scanSession,
+        folders: state.folders,
+        mode: state.editorMode,
+        showSliders: state.editorShowSliders,
+        urlRegistry,
+        onChangeMode: (nextMode) => {
+          state.editorMode = nextMode;
+          state.editorShowSliders = false;
+          render();
+        },
+        onToggleSliders: () => {
+          state.editorShowSliders = !state.editorShowSliders;
+          render();
+        },
+        onAddMorePages: () => navigate('camera', { resetSession: false, returnToEditor: true }),
+        onCancel: () => navigate('home'),
+        onSaved: async (docId) => {
+          showToast('Documento salvo localmente!');
+          await navigate('viewer', { docId });
+        },
+        onRerender: () => render(),
+        onToast: showToast
       });
+      viewFragment = ed.fragment;
+      mountFn = ed.mount;
+      activeViewCleanup = ed.cleanup;
       break;
+    }
 
     case 'viewer':
       viewFragment = renderDocumentViewer({
@@ -214,6 +355,14 @@ function render() {
         folders: state.folders,
         urlRegistry,
         onBack: () => navigate('home'),
+        onEditPages: async (docId) => {
+          try {
+            await scanSession.loadFromDocument(docId);
+            await navigate('editor', { mode: 'enhance' });
+          } catch (err) {
+            showToast(err?.message || 'Erro ao abrir documento para edição.');
+          }
+        },
         onRename: async (docId, title) => {
           await updateDocument(docId, { title });
           state.currentDocBundle = await getDocumentWithPages(docId);
@@ -298,7 +447,6 @@ function render() {
             query: state.searchQuery
           });
           render();
-          // Restaura foco no campo de busca sem perder digitação mobile
           const input = rootEl.querySelector('#home-search-input');
           if (input) {
             input.focus();
@@ -315,6 +463,7 @@ function render() {
         },
         onOpenDocument: (docId) => navigate('viewer', { docId }),
         onNavigate: (view, params) => navigate(view, params),
+        onImportGalleryFiles: handleImportFromHomeGallery,
         onOpenInstallGuide: openInstallGuide,
         onTriggerNativeInstall: handleNativeInstall,
         onDismissBanner: handleDismissBanner,
@@ -324,6 +473,10 @@ function render() {
   }
 
   rootEl.appendChild(viewFragment);
+
+  if (typeof mountFn === 'function') {
+    mountFn();
+  }
 
   if (state.installModalOpen) {
     const modal = createInstallModal({
@@ -340,14 +493,19 @@ function render() {
     rootEl.appendChild(modal);
   }
 
+  renderHomeBusyOnly();
   renderToastOnly();
 }
 
 async function bootstrap() {
   installController.init();
-  installController.subscribe(() => render());
+  installController.subscribe(() => {
+    // Evita destruir sessão de câmera/recorte em andamento por evento em background
+    if (state.view === 'home' || state.view === 'settings' || state.installModalOpen) {
+      render();
+    }
+  });
 
-  // Registro do Service Worker PWA (Workbox)
   if ('serviceWorker' in navigator) {
     registerSW({
       immediate: true,
@@ -357,10 +515,15 @@ async function bootstrap() {
     });
   }
 
-  // Solicita persistência silenciosamente se já suportado
   requestPersistentStorage().catch(() => {});
 
-  state.bannerDismissed = Boolean(await getSetting(SETTING_BANNER_DISMISSED, false));
+  const [dismissed, liveEdges] = await Promise.all([
+    getSetting(SETTING_BANNER_DISMISSED, false),
+    getSetting(SETTING_LIVE_EDGES, false)
+  ]);
+  state.bannerDismissed = Boolean(dismissed);
+  state.liveDetectionEnabled = Boolean(liveEdges);
+
   await refreshHomeData();
   render();
 }

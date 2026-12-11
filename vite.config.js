@@ -52,8 +52,9 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
         globIgnores: [
           '**/opencv/**',
-          '**/tesseract/tesseract-core*',
-          '**/models/**'
+          '**/tesseract/**',
+          '**/models/**',
+          '**/fonts/**'
         ],
         cleanupOutdatedCaches: true,
         clientsClaim: true,

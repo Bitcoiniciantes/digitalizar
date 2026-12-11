@@ -26,6 +26,7 @@ import { copyToClipboard, escapeHtml, formatDatePtBr } from '../utils/fileUtils.
  *   onSelectFolder: (folderId: string) => void,
  *   onOpenDocument: (docId: string) => void,
  *   onNavigate: (view: string, params?: object) => void,
+ *   onImportGalleryFiles: (files: FileList) => Promise<void>,
  *   onOpenInstallGuide: () => void,
  *   onTriggerNativeInstall: () => Promise<void>,
  *   onDismissBanner: () => Promise<void>,
@@ -46,6 +47,7 @@ export function renderHomeView(props) {
     onSelectFolder,
     onOpenDocument,
     onNavigate,
+    onImportGalleryFiles,
     onOpenInstallGuide,
     onTriggerNativeInstall,
     onDismissBanner,
@@ -318,6 +320,7 @@ export function renderHomeView(props) {
   dock.className = 'thumb-dock';
   dock.setAttribute('aria-label', 'Ações principais de digitalização');
   dock.innerHTML = `
+    <input type="file" accept="image/*" multiple class="sr-only" id="home-gallery-input" data-testid="home-gallery-input">
     <button type="button" class="btn btn--secondary btn--gallery" data-action="gallery" data-testid="btn-gallery">
       ${ICONS.gallery}
       <span>Galeria</span>
@@ -328,13 +331,23 @@ export function renderHomeView(props) {
     </button>
   `;
 
+  const galleryInput = dock.querySelector('#home-gallery-input');
+  galleryInput.addEventListener('change', async () => {
+    const files = galleryInput.files;
+    if (files && files.length > 0 && typeof onImportGalleryFiles === 'function') {
+      await onImportGalleryFiles(files);
+    }
+    galleryInput.value = '';
+  });
+
   dock.addEventListener('click', (event) => {
     const btn = event.target.closest('[data-action]');
     if (!btn) return;
     if (btn.dataset.action === 'scan') {
       onNavigate('camera', { mode: 'camera' });
     } else if (btn.dataset.action === 'gallery') {
-      onNavigate('camera', { mode: 'gallery' });
+      // Disparo síncrono no gesto do usuário (compatível com Safari iOS)
+      galleryInput.click();
     }
   });
 
