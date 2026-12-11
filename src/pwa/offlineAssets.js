@@ -1,8 +1,9 @@
 /**
- * Monitoramento e preparação manual do cache offline (Decisão D4):
+ * Monitoramento e preparação manual do cache offline (Decisão D4 + Fase 6):
  * - Mantém App Shell leve (< 1 MB)
  * - Detecta a única variante WASM single-thread LSTM compatível com a CPU do aparelho (3,72 MB)
- * - Pré-carrega sob demanda via botão "Preparar uso offline": OpenCV 4.10 + worker + 1 core WASM + modelo por (e eng se ativado)
+ * - Garante no Cache Storage TODOS os ativos pesados E TODOS os chunks JS dinâmicos (lazy-*)
+ *   (Tesseract, pdf-lib, fontkit, fflate), eliminando erro "Failed to fetch dynamically imported module" em modo avião
  */
 
 import { relaxedSimd, simd } from 'wasm-feature-detect';
@@ -56,6 +57,10 @@ export async function getOfflineCacheStatus() {
   let hasPorModel = false;
   let hasEngModel = false;
   let hasPdfFont = false;
+  let hasLazyPdflib = false;
+  let hasLazyFontkit = false;
+  let hasLazyFflate = false;
+  let hasLazyTesseract = false;
 
   if (cacheSupported) {
     try {
@@ -65,13 +70,17 @@ export async function getOfflineCacheStatus() {
         const requests = await cache.keys();
         cachedEntriesCount += requests.length;
         for (const req of requests) {
-          const path = new URL(req.url).pathname;
-          if (path.includes('/opencv/opencv.js')) hasOpenCV = true;
-          if (path.includes('/tesseract/worker.min.js')) hasOcrWorker = true;
-          if (path.includes('/tesseract/tesseract-core')) hasOcrCore = true;
-          if (path.includes('/models/por.traineddata')) hasPorModel = true;
-          if (path.includes('/models/eng.traineddata')) hasEngModel = true;
-          if (path.includes('/fonts/Roboto-Regular.ttf')) hasPdfFont = true;
+          const pathname = new URL(req.url).pathname;
+          if (pathname.includes('/opencv/opencv.js')) hasOpenCV = true;
+          if (pathname.includes('/tesseract/worker.min.js')) hasOcrWorker = true;
+          if (pathname.includes('/tesseract/tesseract-core')) hasOcrCore = true;
+          if (pathname.includes('/models/por.traineddata')) hasPorModel = true;
+          if (pathname.includes('/models/eng.traineddata')) hasEngModel = true;
+          if (pathname.includes('/fonts/Roboto-Regular.ttf')) hasPdfFont = true;
+          if (pathname.includes('/assets/lazy-pdflib')) hasLazyPdflib = true;
+          if (pathname.includes('/assets/lazy-fontkit')) hasLazyFontkit = true;
+          if (pathname.includes('/assets/lazy-fflate')) hasLazyFflate = true;
+          if (pathname.includes('/assets/lazy-tesseract')) hasLazyTesseract = true;
         }
       }
     } catch {
@@ -80,6 +89,7 @@ export async function getOfflineCacheStatus() {
   }
 
   const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+  const dynamicChunksReady = hasLazyPdflib && hasLazyFontkit && hasLazyFflate && hasLazyTesseract;
 
   return {
     online,
@@ -93,7 +103,8 @@ export async function getOfflineCacheStatus() {
       ocrCore: hasOcrWorker && hasOcrCore,
       porModel: hasPorModel,
       engModel: hasEngModel,
-      pdfFont: hasPdfFont
+      pdfFont: hasPdfFont,
+      dynamicChunks: dynamicChunksReady
     }
   };
 }
@@ -104,7 +115,7 @@ export async function getOfflineCacheStatus() {
  * @param {string} url
  */
 async function ensureCached(cache, url) {
-  const existing = await cache.match(url);
+  const existing = await cache.match(url, { ignoreVary: true });
   if (existing) return true;
   const response = await fetch(url);
   if (!response.ok) {
@@ -115,8 +126,29 @@ async function ensureCached(cache, url) {
 }
 
 /**
- * Prepara/atualiza o cache offline do aplicativo sob ação explícita do usuário.
- * Baixa apenas 1 variante WASM single-thread compatível com o celular + por (e eng se ativado).
+ * Aguarda brevemente o Service Worker estar pronto para garantir que a navegação offline funcione.
+ */
+async function waitForServiceWorkerReady(timeoutMs = 4000) {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+  try {
+    await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((resolve) => setTimeout(resolve, timeoutMs))
+    ]);
+  } catch {
+    // ignora
+  }
+}
+
+/**
+ * Prepara/atualiza o cache offline completo sob ação explícita do usuário:
+ * - App Shell + manifest
+ * - OpenCV 4.10 (9,90 MB)
+ * - Tesseract Worker + apenas 1 variante WASM single-thread compatível com o celular (3,72 MB)
+ * - Modelo Português (0,95 MB) e opcionalmente Inglês (1,87 MB)
+ * - Fonte Roboto-Regular.ttf (0,50 MB)
+ * - Todos os chunks JS dinâmicos (lazy-tesseract, lazy-pdflib, lazy-fontkit, lazy-fflate) fixados
+ *   diretamente no cache `digitalizar-offline-engines` para zero falha em Modo Avião real.
  *
  * @param {{
  *   includeEnglish?: boolean,
@@ -137,18 +169,13 @@ export async function prepareOfflineUsage(options = {}) {
     throw new Error('Conecte-se à internet uma vez para preparar os arquivos offline.');
   }
 
-  report(10, 'Verificando Service Worker local...');
-  if ('serviceWorker' in navigator) {
-    const reg = await navigator.serviceWorker.getRegistration();
-    if (reg) {
-      await reg.update().catch(() => {});
-    }
-  }
+  report(8, 'Verificando Service Worker local...');
+  await waitForServiceWorkerReady(4000);
 
   if (typeof caches !== 'undefined') {
-    report(20, 'Confirmando arquivos essenciais do aplicativo...');
+    report(16, 'Confirmando arquivos essenciais do aplicativo...');
     const shellCache = await caches.open('digitalizar-shell-manual');
-    const coreUrls = ['/', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
+    const coreUrls = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
     for (const url of coreUrls) {
       try {
         await ensureCached(shellCache, url);
@@ -158,32 +185,57 @@ export async function prepareOfflineUsage(options = {}) {
     }
 
     const engineCache = await caches.open(OFFLINE_CACHE_NAMES.ENGINES);
-    report(40, 'Baixando motor de imagem OpenCV 4.10 (9,9 MB)...');
+    report(34, 'Baixando motor de imagem OpenCV 4.10 (9,9 MB)...');
     await ensureCached(engineCache, '/opencv/opencv.js');
 
-    report(60, 'Baixando motor OCR WASM single-thread (3,7 MB)...');
+    report(54, 'Baixando motor OCR WASM single-thread (3,7 MB)...');
     await ensureCached(engineCache, '/tesseract/worker.min.js');
     const bestCoreUrl = await detectBestTesseractCoreUrl();
     await ensureCached(engineCache, bestCoreUrl);
 
     const modelCache = await caches.open(OFFLINE_CACHE_NAMES.MODELS);
-    report(80, 'Baixando modelo de idioma Português (0,95 MB)...');
+    report(70, 'Baixando modelo de idioma Português (0,95 MB)...');
     await ensureCached(modelCache, '/models/por.traineddata.gz');
 
     if (includeEnglish) {
-      report(88, 'Baixando modelo opcional de Inglês (1,87 MB)...');
+      report(78, 'Baixando modelo opcional de Inglês (1,87 MB)...');
       await ensureCached(modelCache, '/models/eng.traineddata.gz');
     }
 
     const fontCache = await caches.open(OFFLINE_CACHE_NAMES.FONTS);
-    report(92, 'Baixando fonte TTF para PDF pesquisável (0,50 MB)...');
+    report(84, 'Baixando fonte TTF para PDF pesquisável (0,50 MB)...');
     await ensureCached(fontCache, '/fonts/Roboto-Regular.ttf');
 
-    // Pré-carrega os chunks lazy do gerador de PDF e backup .zip para que o Workbox CacheFirst os fixe offline
-    report(97, 'Preparando motores locais de PDF e backup...');
-    await Promise.all([import('pdf-lib'), import('@pdf-lib/fontkit'), import('fflate')]).catch(() => {});
+    // Carrega e fixa explicitamente no Cache Storage todos os chunks JS dinâmicos (lazy-*)
+    report(92, 'Fixando módulos dinâmicos de OCR, PDF e backup .zip...');
+    await Promise.all([
+      import('tesseract.js'),
+      import('pdf-lib'),
+      import('@pdf-lib/fontkit'),
+      import('fflate')
+    ]).catch(() => {});
+
+    if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const resources = performance.getEntriesByType('resource');
+      const lazyUrls = new Set();
+      for (const entry of resources) {
+        if (!entry?.name) continue;
+        try {
+          const parsed = new URL(entry.name);
+          if ((!origin || parsed.origin === origin) && parsed.pathname.startsWith('/assets/lazy-')) {
+            lazyUrls.add(parsed.pathname);
+          }
+        } catch {
+          // ignora URL inválida
+        }
+      }
+      for (const lazyPath of lazyUrls) {
+        await ensureCached(engineCache, lazyPath);
+      }
+    }
   }
 
-  report(100, 'App, OpenCV, OCR e fonte PDF prontos para modo avião!');
+  report(100, 'Tudo pronto para funcionar 100% em Modo Avião!');
   return getOfflineCacheStatus();
 }

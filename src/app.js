@@ -56,10 +56,12 @@ const scanSession = new ScanSession();
 const ocrRunner = new OcrRunner();
 
 let activeViewCleanup = null;
+let applyPendingSwUpdate = null;
 
 const state = {
   view: 'home', // 'home' | 'camera' | 'editor' | 'viewer' | 'folders' | 'settings' | 'privacy'
   viewParams: {},
+  updateAvailable: false,
   editorMode: 'crop', // 'crop' | 'enhance'
   editorShowSliders: false,
   liveDetectionEnabled: false,
@@ -761,7 +763,13 @@ function render() {
         searchQuery: state.searchQuery,
         installState,
         bannerDismissed: state.bannerDismissed,
+        updateAvailable: state.updateAvailable,
         urlRegistry,
+        onApplyUpdate: () => {
+          if (typeof applyPendingSwUpdate === 'function') {
+            applyPendingSwUpdate(true);
+          }
+        },
         onSearchChange: async (query) => {
           state.searchQuery = query;
           state.documents = await listDocuments({
@@ -828,8 +836,21 @@ async function bootstrap() {
   });
 
   if ('serviceWorker' in navigator) {
-    registerSW({
+    applyPendingSwUpdate = registerSW({
       immediate: true,
+      onNeedRefresh() {
+        // Atualização segura: nunca interrompe câmera, editor, OCR, PDF ou backup em andamento
+        state.updateAvailable = true;
+        const busy =
+          state.view === 'camera' ||
+          state.view === 'editor' ||
+          ocrRunner.isRunning ||
+          state.pdfState.generating ||
+          state.backupState.busy;
+        if (!busy && (state.view === 'home' || state.view === 'settings')) {
+          render();
+        }
+      },
       onOfflineReady() {
         showToast('Aplicativo pronto para uso offline.');
       }

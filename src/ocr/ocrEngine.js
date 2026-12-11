@@ -17,6 +17,23 @@ export const OCR_LANGUAGES = {
 
 const WATCHDOG_TIMEOUT_MS = 35000;
 
+const ocrWorkerStats = {
+  spawned: 0,
+  terminated: 0
+};
+
+export function getOcrWorkerStats() {
+  return {
+    spawned: ocrWorkerStats.spawned,
+    terminated: ocrWorkerStats.terminated,
+    live: ocrWorkerStats.spawned - ocrWorkerStats.terminated
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.__digitalizarOcrStats = getOcrWorkerStats;
+}
+
 /**
  * Converte status internos do Tesseract.js em mensagens amigáveis em português brasileiro.
  * @param {string} status
@@ -108,6 +125,8 @@ export class OcrRunner {
         await worker.terminate();
       } catch {
         // Ignora erro caso worker já tenha sido encerrado
+      } finally {
+        ocrWorkerStats.terminated += 1;
       }
     }
   }
@@ -233,6 +252,7 @@ export class OcrRunner {
 
       const worker = await Promise.race([workerPromise, abortPromise]);
       this.activeWorker = worker;
+      ocrWorkerStats.spawned += 1;
 
       if (this.cancelled) throw new Error('OCR_CANCELLED');
       if (workerInitError) throw new Error(String(workerInitError));

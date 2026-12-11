@@ -79,7 +79,8 @@ Este documento registra as decisões arquiteturais definitivas do projeto **Digi
 
 ---
 
-## D7 — Política de Publicação e Git
+## D7 — Ciclo de Atualização do Service Worker e Política de Publicação
 
-* Repositório remoto configurado em `origin`: `https://github.com/Bitcoiniciantes/digitalizar.git` (branch `main`).
-* **Regra estrita:** nenhum `git push` e nenhuma publicação em produção no Cloudflare Pages será executada sem aprovação expressa do usuário.
+* **Atualização segura (`registerType: 'prompt'` + `skipWaiting: false`):** novos deploys no Cloudflare Pages baixam a atualização em segundo plano sem substituir o Service Worker ativo enquanto o usuário estiver em câmera, recorte, OCR, geração de PDF ou backup `.zip`. Quando ocioso na Home, um banner discreto permite aplicar a nova versão em 1 toque (`Atualizar agora`).
+* **Cache de chunks dinâmicos (`lazy-*`):** os módulos `lazy-tesseract`, `lazy-pdflib`, `lazy-fontkit` e `lazy-fflate` ficam fora do precache inicial (mantendo App Shell `< 1 MiB`) e são fixados explicitamente no `Cache Storage` (`digitalizar-offline-engines`) ao acionar **"Preparar uso offline"**, garantindo operação 100% em Modo Avião sem falhas de importação dinâmica.
+* **Repositório e publicação:** remoto configurado em `origin`: `https://github.com/Bitcoiniciantes/digitalizar.git` (branch `main`). Nenhum `git push` e nenhuma publicação em produção é executada sem aprovação expressa do usuário.

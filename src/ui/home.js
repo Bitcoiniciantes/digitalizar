@@ -21,6 +21,7 @@ import { copyToClipboard, escapeHtml, formatDatePtBr } from '../utils/fileUtils.
  *   searchQuery: string,
  *   installState: object,
  *   bannerDismissed: boolean,
+ *   updateAvailable?: boolean,
  *   urlRegistry: import('../utils/fileUtils.js').ObjectUrlRegistry,
  *   onSearchChange: (q: string) => void,
  *   onSelectFolder: (folderId: string) => void,
@@ -30,6 +31,7 @@ import { copyToClipboard, escapeHtml, formatDatePtBr } from '../utils/fileUtils.
  *   onOpenInstallGuide: () => void,
  *   onTriggerNativeInstall: () => Promise<void>,
  *   onDismissBanner: () => Promise<void>,
+ *   onApplyUpdate?: () => void,
  *   onToast: (msg: string) => void
  * }} props
  * @returns {DocumentFragment}
@@ -42,6 +44,7 @@ export function renderHomeView(props) {
     searchQuery,
     installState,
     bannerDismissed,
+    updateAvailable,
     urlRegistry,
     onSearchChange,
     onSelectFolder,
@@ -51,6 +54,7 @@ export function renderHomeView(props) {
     onOpenInstallGuide,
     onTriggerNativeInstall,
     onDismissBanner,
+    onApplyUpdate,
     onToast
   } = props;
 
@@ -228,7 +232,30 @@ export function renderHomeView(props) {
     docsSectionHtml = `<ul class="doc-list" data-testid="doc-list">${itemsHtml}</ul>`;
   }
 
+  const updateBannerHtml = updateAvailable
+    ? `
+      <section class="banner banner--install" aria-label="Atualização disponível" data-testid="sw-update-banner">
+        <div class="banner__top">
+          <div class="banner__lead">
+            <span class="banner__icon">${ICONS.download}</span>
+            <div>
+              <p class="banner__title">Nova versão do Digitalizar pronta</p>
+              <p class="banner__text">Atualize quando terminar — seus documentos locais permanecem intactos.</p>
+            </div>
+          </div>
+        </div>
+        <div class="banner__actions">
+          <button type="button" class="btn btn--primary" data-action="apply-sw-update" data-testid="btn-apply-sw-update">
+            ${ICONS.check}
+            <span>Atualizar agora</span>
+          </button>
+        </div>
+      </section>
+    `
+    : '';
+
   main.innerHTML = `
+    ${updateBannerHtml}
     ${topBannerHtml}
 
     <div class="search-box">
@@ -309,6 +336,8 @@ export function renderHomeView(props) {
       await onTriggerNativeInstall();
     } else if (action === 'dismiss-banner') {
       await onDismissBanner();
+    } else if (action === 'apply-sw-update') {
+      if (typeof onApplyUpdate === 'function') onApplyUpdate();
     } else if (action === 'open-privacy') {
       onNavigate('privacy');
     } else if (action === 'copy-link') {

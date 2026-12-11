@@ -18,7 +18,9 @@
     "test:e2e:phase2": "node tests/e2e/run-phase2-e2e.mjs",
     "test:e2e:phase3": "node tests/e2e/run-phase3-e2e.mjs",
     "test:e2e:phase4": "node tests/e2e/run-phase4-e2e.mjs",
-    "test:e2e:phase5": "node tests/e2e/run-phase5-e2e.mjs"
+    "test:e2e:phase5": "node tests/e2e/run-phase5-e2e.mjs",
+    "test:e2e:phase6": "node tests/e2e/run-phase6-offline-e2e.mjs",
+    "audit:dist": "node scripts/audit-dist.mjs"
   },
   "devDependencies": {
     "@techstark/opencv-js": "4.10.0-release.1",

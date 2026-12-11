@@ -2,6 +2,25 @@
  * Utilitários de arquivos, formatação e ciclo de vida seguro de ObjectURLs.
  */
 
+const objectUrlStats = {
+  created: 0,
+  revoked: 0,
+  peakLive: 0
+};
+
+export function getObjectUrlStats() {
+  return {
+    created: objectUrlStats.created,
+    revoked: objectUrlStats.revoked,
+    live: objectUrlStats.created - objectUrlStats.revoked,
+    peakLive: objectUrlStats.peakLive
+  };
+}
+
+if (typeof window !== 'undefined') {
+  window.__digitalizarUrlStats = getObjectUrlStats;
+}
+
 export class ObjectUrlRegistry {
   constructor() {
     /** @type {Set<string>} */
@@ -17,6 +36,9 @@ export class ObjectUrlRegistry {
     if (!blob || !(blob instanceof Blob)) return null;
     const url = URL.createObjectURL(blob);
     this.urls.add(url);
+    objectUrlStats.created += 1;
+    const live = objectUrlStats.created - objectUrlStats.revoked;
+    if (live > objectUrlStats.peakLive) objectUrlStats.peakLive = live;
     return url;
   }
 
@@ -29,6 +51,7 @@ export class ObjectUrlRegistry {
     if (this.urls.has(url)) {
       URL.revokeObjectURL(url);
       this.urls.delete(url);
+      objectUrlStats.revoked += 1;
     }
   }
 
@@ -38,6 +61,7 @@ export class ObjectUrlRegistry {
   revokeAll() {
     for (const url of this.urls) {
       URL.revokeObjectURL(url);
+      objectUrlStats.revoked += 1;
     }
     this.urls.clear();
   }

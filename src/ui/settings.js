@@ -97,7 +97,14 @@ export function renderSettingsView({
     : 'Estimativa não suportada neste navegador';
 
   const eng = offlineStatus.engines || {};
-  const allCoreReady = Boolean(offlineStatus.appShellReady && eng.opencv && eng.ocrCore && eng.porModel && eng.pdfFont);
+  const allCoreReady = Boolean(
+    offlineStatus.appShellReady &&
+      eng.opencv &&
+      eng.ocrCore &&
+      eng.porModel &&
+      eng.pdfFont &&
+      eng.dynamicChunks
+  );
   const offlineBadgeText = allCoreReady
     ? 'Pronto para modo avião'
     : offlineStatus.appShellReady
@@ -221,9 +228,13 @@ export function renderSettingsView({
           <span class="engine-pill__name">Modelo Inglês (opc.)</span>
           <span class="engine-pill__state ${eng.engModel ? 'engine-pill__state--ok' : ''}">${eng.engModel ? 'Em cache' : ocrLang === OCR_LANGUAGES.POR_ENG ? 'A baixar' : 'Desativado'}</span>
         </div>
-        <div class="engine-pill" style="grid-column: 1 / -1;">
-          <span class="engine-pill__name">Fonte PDF Pesquisável (Roboto TTF — 0,50 MB)</span>
+        <div class="engine-pill">
+          <span class="engine-pill__name">Fonte PDF (Roboto TTF)</span>
           <span class="engine-pill__state ${eng.pdfFont ? 'engine-pill__state--ok' : ''}">${eng.pdfFont ? 'Em cache' : 'Sob demanda'}</span>
+        </div>
+        <div class="engine-pill">
+          <span class="engine-pill__name">Módulos PDF / .zip / OCR</span>
+          <span class="engine-pill__state ${eng.dynamicChunks ? 'engine-pill__state--ok' : ''}">${eng.dynamicChunks ? 'Em cache' : 'Sob demanda'}</span>
         </div>
       </div>
       <p class="card__desc">

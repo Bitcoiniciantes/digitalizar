@@ -5,7 +5,7 @@ export default defineConfig({
   base: '/',
   plugins: [
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       includeAssets: [
         'icons/icon-192.png',
         'icons/icon-512.png',
@@ -59,7 +59,7 @@ export default defineConfig({
         ],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
-        skipWaiting: true,
+        skipWaiting: false,
         navigateFallback: '/index.html',
         runtimeCaching: [
           {
@@ -70,6 +70,9 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: {
               cacheName: 'digitalizar-offline-engines',
+              matchOptions: {
+                ignoreVary: true
+              },
               expiration: {
                 maxEntries: 20,
                 maxAgeSeconds: 60 * 60 * 24 * 365
@@ -84,6 +87,9 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: {
               cacheName: 'digitalizar-offline-models',
+              matchOptions: {
+                ignoreVary: true
+              },
               expiration: {
                 maxEntries: 6,
                 maxAgeSeconds: 60 * 60 * 24 * 365
@@ -98,6 +104,9 @@ export default defineConfig({
             handler: 'CacheFirst',
             options: {
               cacheName: 'digitalizar-offline-fonts',
+              matchOptions: {
+                ignoreVary: true
+              },
               expiration: {
                 maxEntries: 6,
                 maxAgeSeconds: 60 * 60 * 24 * 365
@@ -133,6 +142,10 @@ export default defineConfig({
             {
               name: 'lazy-fflate',
               test: /node_modules[\\/]fflate/
+            },
+            {
+              name: 'lazy-tesseract',
+              test: /node_modules[\\/]tesseract\.js/
             }
           ]
         }

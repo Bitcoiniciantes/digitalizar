@@ -1,6 +1,15 @@
 # Changelog (`CHANGELOG.md`)
 
-## Fase 5 — Documentos, Compartilhamento Web Share, Pinch-to-Zoom e Backup `.zip` *(Concluída — aguardando aprovação para push)*
+## Fase 6 — Offline Real (Modo Avião), Otimização e Auditoria Final *(Concluída e enviada ao GitHub)*
+
+* Blindagem completa do modo offline em [offlineAssets.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/pwa/offlineAssets.js) e [vite.config.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/vite.config.js):
+  * Todos os chunks JS dinâmicos (`lazy-tesseract`, `lazy-pdflib`, `lazy-fontkit`, `lazy-fflate`) ficam fora do precache inicial (App Shell `308,4 KiB` < `1 MiB`) e são fixados explicitamente em `digitalizar-offline-engines` ao acionar **"Preparar uso offline"**.
+  * Adicionado `matchOptions: { ignoreVary: true }` nas regras `CacheFirst` do Workbox (evitando falhas de cache por cabeçalhos `Vary: Origin` / `Vary: Accept-Encoding` em Modo Avião real).
+* Ciclo seguro de atualização do Service Worker (`registerType: 'prompt'` + `skipWaiting: false`): banner discreto na Home permite atualizar quando ocioso, sem nunca interromper câmera, recorte, OCR, PDF ou backup em andamento.
+* Auditoria automatizada de build e privacidade ([audit-dist.mjs](file:///c:/Users/joelh/.manus/Digitalizar%201.0/scripts/audit-dist.mjs)) + telemetria de auditoria para `cv.Mat`, `ObjectURL` e Workers OCR.
+* Validação E2E real de Modo Avião ([run-phase6-offline-e2e.mjs](file:///c:/Users/joelh/.manus/Digitalizar%201.0/tests/e2e/run-phase6-offline-e2e.mjs)): `setOffline(true)` + `page.reload()` + OpenCV + OCR PT-BR + PDF pesquisável (`pdfjs-dist`) + backup/restauração `.zip` com `0` vazamentos e `0` requisições externas.
+
+## Fase 5 — Documentos, Compartilhamento Web Share, Pinch-to-Zoom e Backup `.zip` *(Concluída e enviada ao GitHub)*
 
 * Integrado `fflate@0.8.4` em chunk lazy (`lazy-fflate-*.js`, fora do precache inicial — App Shell `322,64 KiB`) e pré-aquecido em "Preparar uso offline".
 * Implementado [backupService.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/database/backupService.js) para exportação e restauração local `.zip` (`metadata.json` + imagens binárias com `level: 0`, zero Base64, validação prévia de integridade antes de gravar no IndexedDB e mesclagem segura sem colisão de IDs).
