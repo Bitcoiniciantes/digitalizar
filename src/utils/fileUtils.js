@@ -1,0 +1,154 @@
+/**
+ * Utilitários de arquivos, formatação e ciclo de vida seguro de ObjectURLs.
+ */
+
+export class ObjectUrlRegistry {
+  constructor() {
+    /** @type {Set<string>} */
+    this.urls = new Set();
+  }
+
+  /**
+   * Cria uma ObjectURL a partir de um Blob e registra para revogação posterior.
+   * @param {Blob|null|undefined} blob
+   * @returns {string|null}
+   */
+  create(blob) {
+    if (!blob || !(blob instanceof Blob)) return null;
+    const url = URL.createObjectURL(blob);
+    this.urls.add(url);
+    return url;
+  }
+
+  /**
+   * Revoga uma URL específica.
+   * @param {string|null|undefined} url
+   */
+  revoke(url) {
+    if (!url) return;
+    if (this.urls.has(url)) {
+      URL.revokeObjectURL(url);
+      this.urls.delete(url);
+    }
+  }
+
+  /**
+   * Revoga todas as ObjectURLs rastreadas por este registro.
+   */
+  revokeAll() {
+    for (const url of this.urls) {
+      URL.revokeObjectURL(url);
+    }
+    this.urls.clear();
+  }
+
+  get size() {
+    return this.urls.size;
+  }
+}
+
+/**
+ * Formata bytes em unidade legível em pt-BR.
+ * @param {number} bytes
+ * @returns {string}
+ */
+export function formatBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const exp = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  const value = bytes / Math.pow(1024, exp);
+  const formatted = exp === 0 ? Math.round(value).toString() : value.toFixed(1).replace('.', ',');
+  return `${formatted} ${units[exp]}`;
+}
+
+/**
+ * Formata timestamp para exibição compacta mobile em pt-BR.
+ * @param {number} timestamp
+ * @returns {string}
+ */
+export function formatDatePtBr(timestamp) {
+  if (!timestamp) return '';
+  try {
+    return new Intl.DateTimeFormat('pt-BR', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    }).format(new Date(timestamp));
+  } catch {
+    return new Date(timestamp).toLocaleDateString('pt-BR');
+  }
+}
+
+/**
+ * Normaliza texto para busca insensível a acentos e caixa.
+ * @param {string} text
+ * @returns {string}
+ */
+export function normalizeForSearch(text) {
+  if (!text) return '';
+  return String(text)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Gera um identificador único local sem dependências externas.
+ * @param {string} prefix
+ * @returns {string}
+ */
+export function createId(prefix = 'id') {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}_${crypto.randomUUID()}`;
+  }
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+/**
+ * Copia texto para a área de transferência com fallback para iOS/ambientes restritos.
+ * @param {string} text
+ * @returns {Promise<boolean>}
+ */
+export async function copyToClipboard(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback abaixo
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Escapa texto para inserção segura em templates HTML.
+ * @param {string} value
+ * @returns {string}
+ */
+export function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}

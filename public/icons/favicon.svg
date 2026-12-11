@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#111923"/>
+      <stop offset="100%" stop-color="#0B0F14"/>
+    </linearGradient>
+    <linearGradient id="scan" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#10B981" stop-opacity="0.1"/>
+      <stop offset="50%" stop-color="#34D399" stop-opacity="1"/>
+      <stop offset="100%" stop-color="#10B981" stop-opacity="0.1"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <!-- Cantos de mira de digitalização -->
+  <g fill="none" stroke="#10B981" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M104 176 V116 Q104 104 116 104 H176"/>
+    <path d="M336 104 H396 Q408 104 408 116 V176"/>
+    <path d="M408 336 V396 Q408 408 396 408 H336"/>
+    <path d="M176 408 H116 Q104 408 104 396 V336"/>
+  </g>
+  <!-- Documento estilizado -->
+  <path d="M178 148 H286 L342 204 V364 Q342 376 330 376 H178 Q166 376 166 364 V160 Q166 148 178 148 Z" fill="#182230" stroke="#E5EEF7" stroke-width="14" stroke-linejoin="round"/>
+  <path d="M286 148 V204 H342" fill="none" stroke="#E5EEF7" stroke-width="14" stroke-linejoin="round"/>
+  <!-- Linhas de texto do documento -->
+  <g stroke="#94A3B8" stroke-width="14" stroke-linecap="round">
+    <line x1="204" y1="242" x2="304" y2="242"/>
+    <line x1="204" y1="284" x2="304" y2="284"/>
+    <line x1="204" y1="326" x2="264" y2="326"/>
+  </g>
+  <!-- Feixe de varredura -->
+  <rect x="128" y="254" width="256" height="10" rx="5" fill="url(#scan)"/>
+</svg>

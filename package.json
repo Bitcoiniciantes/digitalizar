@@ -1,0 +1,23 @@
+{
+  "name": "digitalizar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Digitalizar — Aplicativo PWA 100% mobile e local para digitalização de documentos com privacidade absoluta.",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host --port 4173",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node tests/e2e/run-phase1-e2e.mjs"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.5",
+    "playwright": "^1.59.1",
+    "vite": "^8.4.2",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}
