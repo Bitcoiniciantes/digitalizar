@@ -360,6 +360,31 @@ export async function createFolder(name, color = '#10B981') {
 }
 
 /**
+ * Renomeia uma pasta/categoria existente.
+ * @param {string} folderId
+ * @param {string} newName
+ */
+export async function renameFolder(folderId, newName) {
+  const cleanName = String(newName || '').trim();
+  if (!cleanName) {
+    throw new Error('Informe um nome válido para a pasta.');
+  }
+
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.FOLDERS, 'readwrite');
+  const store = tx.objectStore(STORES.FOLDERS);
+  const existing = await reqToPromise(store.get(folderId));
+  if (!existing) {
+    throw new Error(`Pasta não encontrada: ${folderId}`);
+  }
+
+  const updated = { ...existing, name: cleanName };
+  store.put(updated);
+  await txDone(tx);
+  return updated;
+}
+
+/**
  * Exclui uma pasta e desvincula documentos associados (move para Sem pasta).
  * @param {string} folderId
  */

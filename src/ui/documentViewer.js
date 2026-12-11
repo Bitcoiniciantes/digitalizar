@@ -8,6 +8,7 @@
 import { ICONS } from './icons.js';
 import { copyToClipboard, escapeHtml, formatBytes, formatDatePtBr } from '../utils/fileUtils.js';
 import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
+import { PinchZoomController } from './pinchZoom.js';
 
 /**
  * @param {{
@@ -37,6 +38,7 @@ import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
  *   onSavePageOcrText: (docId: string, pageId: string, text: string) => Promise<void>,
  *   onExportPdf: (docId: string, mode: 'normal'|'searchable') => Promise<void>,
  *   onRunOcrThenPdf: (docId: string) => Promise<void>,
+ *   onShareLastPdf: () => void,
  *   onDownloadLastPdf: () => void,
  *   onOpenLastPdf: () => void,
  *   onToast: (msg: string) => void
@@ -59,6 +61,7 @@ export function renderDocumentViewer({
   onSavePageOcrText,
   onExportPdf,
   onRunOcrThenPdf,
+  onShareLastPdf,
   onDownloadLastPdf,
   onOpenLastPdf,
   onToast
@@ -87,7 +90,7 @@ export function renderDocumentViewer({
       </div>
     `;
     fragment.append(header, main);
-    return fragment;
+    return { fragment, mount() {}, cleanup() {} };
   }
 
   const { document: doc, pages } = docBundle;
@@ -218,10 +221,22 @@ export function renderDocumentViewer({
             const imgUrl = blob ? urlRegistry.create(blob) : null;
             return `
               <figure class="page-preview-card" style="margin:0;">
-                ${imgUrl ? `<img class="page-preview-card__img" src="${imgUrl}" alt="Página ${index + 1}">` : ''}
+                <div class="zoom-viewport" data-zoom-viewport="${index}" data-testid="zoom-viewport-${index}">
+                  ${imgUrl ? `<img class="zoom-viewport__img" src="${imgUrl}" alt="Página ${index + 1}" data-zoom-img="${index}">` : ''}
+                  <button
+                    type="button"
+                    class="zoom-reset-btn"
+                    data-zoom-reset="${index}"
+                    data-testid="zoom-reset-${index}"
+                    style="display:none;"
+                    aria-label="Restaurar zoom da página ${index + 1}"
+                  >
+                    <span data-zoom-label="${index}">2,5×</span> • Resetar
+                  </button>
+                </div>
                 <figcaption class="page-preview-card__caption">
                   <span>Página ${index + 1} de ${pages.length}</span>
-                  <span>${blob ? escapeHtml(formatBytes(blob.size)) : ''}</span>
+                  <span class="zoom-hint-badge">Pinça ou 2× toque p/ zoom • ${blob ? escapeHtml(formatBytes(blob.size)) : ''}</span>
                 </figcaption>
               </figure>
             `;
@@ -259,13 +274,17 @@ export function renderDocumentViewer({
           ${escapeHtml(safePdfState.lastPdf.filename)} • ${safePdfState.lastPdf.pageCount} ${safePdfState.lastPdf.pageCount === 1 ? 'página' : 'páginas'} • ${escapeHtml(formatBytes(safePdfState.lastPdf.size))}
         </p>
         <div class="ocr-actions-row">
-          <button type="button" class="btn btn--primary" data-action="download-last-pdf" data-testid="btn-download-last-pdf">
+          <button type="button" class="btn btn--primary" data-action="share-last-pdf" data-testid="btn-share-last-pdf">
+            ${ICONS.shareIos}
+            <span>Compartilhar PDF</span>
+          </button>
+          <button type="button" class="btn btn--secondary" data-action="download-last-pdf" data-testid="btn-download-last-pdf">
             ${ICONS.download}
-            <span>Baixar PDF</span>
+            <span>Baixar</span>
           </button>
           <button type="button" class="btn btn--secondary" data-action="open-last-pdf" data-testid="btn-open-last-pdf">
             ${ICONS.doc}
-            <span>Visualizar</span>
+            <span>Abrir</span>
           </button>
         </div>
       </div>
@@ -406,6 +425,9 @@ export function renderDocumentViewer({
       await onExportPdf(doc.id, 'searchable');
     } else if (action === 'ocr-then-pdf') {
       await onRunOcrThenPdf(doc.id);
+    } else if (action === 'share-last-pdf') {
+      // Chamada síncrona direta no clique (sem await antes) para preservar gesto no Safari iOS
+      onShareLastPdf();
     } else if (action === 'download-last-pdf') {
       onDownloadLastPdf();
     } else if (action === 'open-last-pdf') {
@@ -430,6 +452,47 @@ export function renderDocumentViewer({
     }
   });
 
+  /** @type {Array<PinchZoomController>} */
+  const zoomControllers = [];
+
   fragment.append(header, main);
-  return fragment;
+  return {
+    fragment,
+    mount() {
+      const viewports = main.querySelectorAll('[data-zoom-viewport]');
+      viewports.forEach((vp) => {
+        const idx = vp.dataset.zoomViewport;
+        const img = vp.querySelector(`[data-zoom-img="${idx}"]`);
+        const resetBtn = vp.querySelector(`[data-zoom-reset="${idx}"]`);
+        const labelEl = vp.querySelector(`[data-zoom-label="${idx}"]`);
+        if (!img) return;
+
+        const ctrl = new PinchZoomController(vp, img, {
+          onScaleChange: (scale) => {
+            if (!resetBtn) return;
+            const zoomed = scale > 1.05;
+            resetBtn.style.display = zoomed ? 'inline-flex' : 'none';
+            if (labelEl && zoomed) {
+              labelEl.textContent = `${scale.toFixed(1).replace('.', ',')}×`;
+            }
+          }
+        });
+
+        if (resetBtn) {
+          resetBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            ctrl.reset();
+          });
+        }
+
+        zoomControllers.push(ctrl);
+      });
+    },
+    cleanup() {
+      for (const ctrl of zoomControllers) {
+        ctrl.destroy();
+      }
+      zoomControllers.length = 0;
+    }
+  };
 }

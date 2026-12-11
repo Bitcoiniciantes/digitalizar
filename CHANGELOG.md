@@ -1,6 +1,14 @@
 # Changelog (`CHANGELOG.md`)
 
-## Fase 4 — PDF Normal e Pesquisável Sob Demanda *(Concluída — aguardando aprovação para push)*
+## Fase 5 — Documentos, Compartilhamento Web Share, Pinch-to-Zoom e Backup `.zip` *(Concluída — aguardando aprovação para push)*
+
+* Integrado `fflate@0.8.4` em chunk lazy (`lazy-fflate-*.js`, fora do precache inicial — App Shell `322,64 KiB`) e pré-aquecido em "Preparar uso offline".
+* Implementado [backupService.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/database/backupService.js) para exportação e restauração local `.zip` (`metadata.json` + imagens binárias com `level: 0`, zero Base64, validação prévia de integridade antes de gravar no IndexedDB e mesclagem segura sem colisão de IDs).
+* Web Share API segura para iOS em [pdfExport.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/pdf/pdfExport.js) e [documentViewer.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/ui/documentViewer.js): chamada síncrona de `navigator.share({ files: [pdfFile] })` dentro do gesto de toque usando PDF já gerado em memória, `AbortError` tratado silenciosamente e fallback automático para download.
+* Implementado [pinchZoom.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/ui/pinchZoom.js) no Visualizador (pinça 2 dedos + duplo toque `1× ↔ 2,5×`, pan fluido limitado às bordas e `touch-action: pan-y` em `1×` preservando rolagem vertical).
+* Adicionada renomeação de pastas em [folders.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/ui/folders.js) e validado o rodapé discreto `"Copyright © Jhamad"` (Home, Configurações e Privacidade; ausente na Câmera, Editor, Visualizador e PDFs).
+
+## Fase 4 — PDF Normal e Pesquisável Sob Demanda *(Concluída e enviada ao GitHub)*
 
 * Integrados `pdf-lib@1.17.1`, `@pdf-lib/fontkit@1.1.1` (lazy-loaded em chunks `lazy-pdflib` e `lazy-fontkit` fora do precache inicial — App Shell `302,29 KiB`) e `public/fonts/Roboto-Regular.ttf` (`503,0 KB`, fora do precache via `globIgnores` e incluído em "Preparar uso offline").
 * Implementados [searchablePdf.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/pdf/searchablePdf.js) e [pdfExport.js](file:///c:/Users/joelh/.manus/Digitalizar%201.0/src/pdf/pdfExport.js) com geração estritamente sob demanda (zero PDF salvo no IndexedDB), largura ancorada em A4 (`595,28 pt`) com altura dinâmica proporcional por página (D3) e conversão automática de WebP → JPEG quando necessário.

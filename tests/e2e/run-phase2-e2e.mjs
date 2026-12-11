@@ -214,10 +214,22 @@ async function run() {
     await page.dispatchEvent('#adj-contrast', 'input');
     await page.fill('#adj-sharpness', '30');
     await page.dispatchEvent('#adj-sharpness', 'input');
+    const waitNotBusy = () =>
+      page.waitForFunction(
+        () => {
+          const el = document.querySelector('[data-el="busy"]');
+          return !el || getComputedStyle(el).display === 'none';
+        },
+        null,
+        { timeout: 15000 }
+      );
+
     await page.click('[data-testid="btn-apply-adj"]');
+    await waitNotBusy();
     await page.waitForSelector('[data-testid="enhance-preview-img"]', { timeout: 15000 });
 
     await page.click('[data-testid="btn-rotate-page"]');
+    await waitNotBusy();
     await page.waitForSelector('[data-testid="enhance-preview-img"]', { timeout: 15000 });
 
     // 6. Testa reedição não destrutiva (voltar ao recorte e reaplicar)

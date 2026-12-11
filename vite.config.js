@@ -129,6 +129,10 @@ export default defineConfig({
             {
               name: 'lazy-pdflib',
               test: /node_modules[\\/](pdf-lib|@pdf-lib[\\/]standard-fonts|@pdf-lib[\\/]upng|pako)/
+            },
+            {
+              name: 'lazy-fflate',
+              test: /node_modules[\\/]fflate/
             }
           ]
         }

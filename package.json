@@ -17,7 +17,8 @@
     "test:e2e": "node tests/e2e/run-phase1-e2e.mjs",
     "test:e2e:phase2": "node tests/e2e/run-phase2-e2e.mjs",
     "test:e2e:phase3": "node tests/e2e/run-phase3-e2e.mjs",
-    "test:e2e:phase4": "node tests/e2e/run-phase4-e2e.mjs"
+    "test:e2e:phase4": "node tests/e2e/run-phase4-e2e.mjs",
+    "test:e2e:phase5": "node tests/e2e/run-phase5-e2e.mjs"
   },
   "devDependencies": {
     "@techstark/opencv-js": "4.10.0-release.1",
@@ -30,6 +31,7 @@
   },
   "dependencies": {
     "@pdf-lib/fontkit": "1.1.1",
+    "fflate": "0.8.4",
     "pdf-lib": "1.17.1",
     "tesseract.js": "7.0.0"
   }

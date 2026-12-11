@@ -1521,4 +1521,48 @@ select:focus-visible {
   padding-bottom: 18px;
 }
 
+/* ==========================================================================
+   Fase 5 — Pinch-to-Zoom no Visualizador e Controles de Backup .zip
+   ========================================================================== */
+
+.zoom-viewport {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  background: #000;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.zoom-viewport__img {
+  width: 100%;
+  display: block;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.zoom-reset-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 5;
+  min-height: 48px;
+  padding: 8px 14px;
+  border-radius: var(--radius-pill);
+  background: rgba(11, 15, 20, 0.88);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-strong);
+  font-size: 0.82rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zoom-hint-badge {
+  font-size: 0.76rem;
+  color: var(--text-soft);
+}
+
 

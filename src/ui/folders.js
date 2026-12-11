@@ -13,13 +13,23 @@ const FOLDER_COLORS = ['#10B981', '#38BDF8', '#A78BFA', '#F59E0B', '#F43F5E', '#
  *   documents: Array<object>,
  *   onBack: () => void,
  *   onCreateFolder: (name: string, color: string) => Promise<void>,
+ *   onRenameFolder: (folderId: string, name: string) => Promise<void>,
  *   onDeleteFolder: (folderId: string) => Promise<void>,
  *   onOpenFolder: (folderId: string) => void
  * }} props
  */
-export function renderFoldersView({ folders, documents, onBack, onCreateFolder, onDeleteFolder, onOpenFolder }) {
+export function renderFoldersView({
+  folders,
+  documents,
+  onBack,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onOpenFolder
+}) {
   const fragment = document.createDocumentFragment();
   let selectedColor = FOLDER_COLORS[0];
+  let editingFolderId = null;
 
   const counts = new Map();
   for (const doc of documents) {
@@ -64,17 +74,30 @@ export function renderFoldersView({ folders, documents, onBack, onCreateFolder, 
           .map((folder) => {
             const total = counts.get(folder.id) || 0;
             return `
-              <div class="list-row" data-testid="folder-row">
-                <button type="button" class="list-row__main" style="flex:1; text-align:left; min-height:48px;" data-open-folder="${escapeHtml(folder.id)}">
-                  <span class="chip__dot" style="width:12px; height:12px; background:${escapeHtml(folder.color || '#10B981')}"></span>
-                  <div>
-                    <div class="list-row__title">${escapeHtml(folder.name)}</div>
-                    <div class="list-row__sub">${total} ${total === 1 ? 'documento' : 'documentos'}</div>
+              <div class="list-row" style="flex-direction:column; align-items:stretch; gap:8px;" data-testid="folder-row" data-folder-card="${escapeHtml(folder.id)}">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <button type="button" class="list-row__main" style="flex:1; text-align:left; min-height:48px;" data-open-folder="${escapeHtml(folder.id)}">
+                    <span class="chip__dot" style="width:12px; height:12px; background:${escapeHtml(folder.color || '#10B981')}"></span>
+                    <div>
+                      <div class="list-row__title">${escapeHtml(folder.name)}</div>
+                      <div class="list-row__sub">${total} ${total === 1 ? 'documento' : 'documentos'}</div>
+                    </div>
+                  </button>
+                  <div style="display:flex; align-items:center; gap:2px;">
+                    <button type="button" class="icon-btn" data-edit-folder="${escapeHtml(folder.id)}" data-testid="btn-edit-folder" aria-label="Renomear pasta ${escapeHtml(folder.name)}">
+                      ${ICONS.edit}
+                    </button>
+                    <button type="button" class="icon-btn icon-btn--danger" data-delete-folder="${escapeHtml(folder.id)}" aria-label="Excluir pasta ${escapeHtml(folder.name)}">
+                      ${ICONS.trash}
+                    </button>
                   </div>
-                </button>
-                <button type="button" class="icon-btn icon-btn--danger" data-delete-folder="${escapeHtml(folder.id)}" aria-label="Excluir pasta ${escapeHtml(folder.name)}">
-                  ${ICONS.trash}
-                </button>
+                </div>
+                <form data-rename-form="${escapeHtml(folder.id)}" style="display:none; gap:8px; align-items:center;">
+                  <input type="text" class="field__input" style="min-height:48px;" value="${escapeHtml(folder.name)}" maxlength="40" required data-rename-input="${escapeHtml(folder.id)}" data-testid="rename-folder-input" aria-label="Novo nome da pasta">
+                  <button type="submit" class="btn btn--primary" style="min-height:48px; padding:10px 14px;" data-testid="btn-save-folder-name" aria-label="Salvar novo nome">
+                    ${ICONS.check}
+                  </button>
+                </form>
               </div>
             `;
           })
@@ -130,9 +153,37 @@ export function renderFoldersView({ folders, documents, onBack, onCreateFolder, 
       return;
     }
 
+    const editBtn = event.target.closest('[data-edit-folder]');
+    if (editBtn) {
+      const id = editBtn.dataset.editFolder;
+      editingFolderId = editingFolderId === id ? null : id;
+      main.querySelectorAll('[data-rename-form]').forEach((fEl) => {
+        const match = fEl.dataset.renameForm === editingFolderId;
+        fEl.style.display = match ? 'flex' : 'none';
+        if (match) {
+          const inp = fEl.querySelector('input');
+          inp?.focus();
+          inp?.select();
+        }
+      });
+      return;
+    }
+
     const delBtn = event.target.closest('[data-delete-folder]');
     if (delBtn) {
       await onDeleteFolder(delBtn.dataset.deleteFolder);
+    }
+  });
+
+  main.addEventListener('submit', async (event) => {
+    const renameForm = event.target.closest('[data-rename-form]');
+    if (!renameForm) return;
+    event.preventDefault();
+    const id = renameForm.dataset.renameForm;
+    const inp = renameForm.querySelector('input');
+    const nextName = inp?.value.trim();
+    if (nextName && typeof onRenameFolder === 'function') {
+      await onRenameFolder(id, nextName);
     }
   });
 

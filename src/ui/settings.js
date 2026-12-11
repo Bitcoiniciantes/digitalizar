@@ -20,11 +20,14 @@ import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
  *   offlineStatus: object,
  *   offlineBusy: boolean,
  *   offlineMessage: string,
+ *   backupState: { busy: boolean, percent: number, message: string, error: string },
  *   ocrLang: 'por'|'por+eng',
  *   onBack: () => void,
  *   onOpenInstallGuide: () => void,
  *   onChangeOcrLang: (lang: 'por'|'por+eng') => Promise<void>,
  *   onPrepareOffline: () => Promise<void>,
+ *   onExportBackup: () => Promise<void>,
+ *   onRestoreBackup: (file: File) => Promise<void>,
  *   onRequestPersistence: () => Promise<void>,
  *   onOpenPrivacy: () => void
  * }} props
@@ -36,11 +39,14 @@ export function renderSettingsView({
   offlineStatus,
   offlineBusy,
   offlineMessage,
+  backupState,
   ocrLang,
   onBack,
   onOpenInstallGuide,
   onChangeOcrLang,
   onPrepareOffline,
+  onExportBackup,
+  onRestoreBackup,
   onRequestPersistence,
   onOpenPrivacy
 }) {
@@ -100,8 +106,68 @@ export function renderSettingsView({
         ? 'Service Worker ativo'
         : 'Sob demanda';
 
+  const safeBackup = backupState || { busy: false, percent: 0, message: '', error: '' };
+
   main.innerHTML = `
     ${iosSevenDayAlertHtml}
+
+    <section class="card card--accent" data-testid="backup-card">
+      <div class="card__header">
+        <h2 class="card__title">${ICONS.download} <span>Backup manual (.zip)</span></h2>
+        <span class="badge badge--accent">100% local</span>
+      </div>
+      <p class="card__desc">
+        Exporte todos os seus documentos, pastas e textos OCR em um único arquivo <code>.zip</code> para guardar com segurança ou restaurar em outro aparelho.
+      </p>
+      ${
+        safeBackup.busy
+          ? `
+            <div class="ocr-progress" data-testid="backup-progress">
+              <div class="ocr-progress__top">
+                <span>${escapeHtml(safeBackup.message || 'Processando backup...')}</span>
+                <span class="ocr-progress__pct">${safeBackup.percent}%</span>
+              </div>
+              <div class="meter" aria-hidden="true">
+                <div class="meter__fill" style="width:${Math.max(4, safeBackup.percent)}%"></div>
+              </div>
+            </div>
+          `
+          : ''
+      }
+      ${
+        !safeBackup.busy && safeBackup.message
+          ? `<p class="card__desc" style="color: var(--accent-strong);" data-testid="backup-status">${escapeHtml(safeBackup.message)}</p>`
+          : ''
+      }
+      ${
+        !safeBackup.busy && safeBackup.error
+          ? `<p class="card__desc" style="color: #fecaca;" data-testid="backup-error">${escapeHtml(safeBackup.error)}</p>`
+          : ''
+      }
+      <input type="file" accept=".zip,application/zip" class="sr-only" id="restore-backup-input" data-testid="restore-backup-input">
+      <div class="ocr-actions-row">
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-action="export-backup"
+          data-testid="btn-export-backup"
+          ${safeBackup.busy ? 'disabled' : ''}
+        >
+          ${ICONS.download}
+          <span>Exportar .zip</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-action="restore-backup"
+          data-testid="btn-restore-backup"
+          ${safeBackup.busy ? 'disabled' : ''}
+        >
+          ${ICONS.folder}
+          <span>Restaurar .zip</span>
+        </button>
+      </div>
+    </section>
 
     <section class="card" data-testid="ocr-lang-card">
       <div class="card__header">
@@ -237,6 +303,17 @@ export function renderSettingsView({
     <footer class="app-footer" data-testid="app-footer">Copyright © Jhamad</footer>
   `;
 
+  const restoreInput = main.querySelector('#restore-backup-input');
+  if (restoreInput) {
+    restoreInput.addEventListener('change', async () => {
+      const file = restoreInput.files?.[0];
+      restoreInput.value = '';
+      if (file && typeof onRestoreBackup === 'function') {
+        await onRestoreBackup(file);
+      }
+    });
+  }
+
   main.addEventListener('click', async (event) => {
     const langBtn = event.target.closest('[data-ocr-lang]');
     if (langBtn) {
@@ -253,6 +330,10 @@ export function renderSettingsView({
       onOpenInstallGuide();
     } else if (action === 'prepare-offline') {
       await onPrepareOffline();
+    } else if (action === 'export-backup') {
+      await onExportBackup();
+    } else if (action === 'restore-backup') {
+      restoreInput?.click();
     } else if (action === 'request-persist') {
       await onRequestPersistence();
     } else if (action === 'open-privacy') {

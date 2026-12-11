@@ -179,9 +179,9 @@ export async function prepareOfflineUsage(options = {}) {
     report(92, 'Baixando fonte TTF para PDF pesquisável (0,50 MB)...');
     await ensureCached(fontCache, '/fonts/Roboto-Regular.ttf');
 
-    // Pré-carrega os chunks lazy do gerador de PDF para que o Workbox CacheFirst os fixe offline
-    report(97, 'Preparando motor local de PDF...');
-    await Promise.all([import('pdf-lib'), import('@pdf-lib/fontkit')]).catch(() => {});
+    // Pré-carrega os chunks lazy do gerador de PDF e backup .zip para que o Workbox CacheFirst os fixe offline
+    report(97, 'Preparando motores locais de PDF e backup...');
+    await Promise.all([import('pdf-lib'), import('@pdf-lib/fontkit'), import('fflate')]).catch(() => {});
   }
 
   report(100, 'App, OpenCV, OCR e fonte PDF prontos para modo avião!');

@@ -15,17 +15,25 @@ import {
   getSetting,
   listDocuments,
   listFolders,
+  renameFolder,
   savePagesOcr,
   setSetting,
   updateDocument,
   updatePageEditedOcrText
 } from './database/documentRepository.js';
+import { exportLocalBackupZip, restoreLocalBackupZip } from './database/backupService.js';
 import { InstallController } from './pwa/installGuide.js';
 import { getOfflineCacheStatus, prepareOfflineUsage } from './pwa/offlineAssets.js';
 import { processGalleryFiles } from './camera/galleryService.js';
 import { ScanSession } from './scanner/scanner.js';
 import { OCR_LANGUAGES, OcrRunner } from './ocr/ocrEngine.js';
-import { generateDocumentPdfBlob, hasSearchableOcrData, triggerPdfDownload } from './pdf/pdfExport.js';
+import {
+  generateDocumentPdfBlob,
+  hasSearchableOcrData,
+  sharePdfBlobWithFallback,
+  triggerBlobDownload,
+  triggerPdfDownload
+} from './pdf/pdfExport.js';
 import { ObjectUrlRegistry } from './utils/fileUtils.js';
 
 import { renderHomeView } from './ui/home.js';
@@ -90,6 +98,12 @@ const state = {
   },
   offlineBusy: false,
   offlineMessage: '',
+  backupState: {
+    busy: false,
+    percent: 0,
+    message: '',
+    error: ''
+  },
   toastMessage: '',
   toastTimer: null
 };
@@ -341,6 +355,20 @@ async function handleRunOcrThenPdf(docId) {
   }
 }
 
+function handleShareLastPdf() {
+  const last = state.pdfState.lastPdf;
+  if (!last) return;
+  const title = state.currentDocBundle?.document?.title || 'Documento Digitalizado';
+  // Chamada síncrona direta (sem await prévio) — preserva ativação de gesto no Safari iOS
+  sharePdfBlobWithFallback(last.blob, last.filename, title).then((res) => {
+    if (res.status === 'shared') {
+      showToast('PDF compartilhado!');
+    } else if (res.status === 'fallback_download') {
+      showToast('Compartilhamento indisponível neste navegador — PDF baixado diretamente.');
+    }
+  });
+}
+
 function handleDownloadLastPdf() {
   const last = state.pdfState.lastPdf;
   if (!last) return;
@@ -466,6 +494,69 @@ async function handlePrepareOffline() {
   }
 }
 
+async function handleExportBackup() {
+  if (state.backupState.busy) return;
+  state.backupState = { busy: true, percent: 5, message: 'Preparando backup .zip...', error: '' };
+  render();
+  try {
+    const result = await exportLocalBackupZip({
+      onProgress: ({ percent, message }) => {
+        state.backupState.percent = percent;
+        state.backupState.message = message;
+      }
+    });
+    triggerBlobDownload(result.blob, result.filename);
+    state.backupState = {
+      busy: false,
+      percent: 100,
+      message: `Backup exportado: ${result.stats.documentsCount} docs, ${result.stats.pagesCount} págs. (${result.filename}).`,
+      error: ''
+    };
+    showToast('Backup .zip exportado!');
+  } catch (error) {
+    state.backupState = {
+      busy: false,
+      percent: 0,
+      message: '',
+      error: error?.message || 'Erro ao exportar backup local.'
+    };
+    showToast(state.backupState.error);
+  }
+  if (state.view === 'settings') render();
+}
+
+async function handleRestoreBackup(file) {
+  if (state.backupState.busy || !file) return;
+  state.backupState = { busy: true, percent: 10, message: 'Validando arquivo .zip...', error: '' };
+  render();
+  try {
+    const res = await restoreLocalBackupZip(file, {
+      onProgress: ({ percent, message }) => {
+        state.backupState.percent = percent;
+        state.backupState.message = message;
+      }
+    });
+    await refreshSettingsData();
+    await refreshHomeData();
+    state.backupState = {
+      busy: false,
+      percent: 100,
+      message: `Restaurado com segurança: ${res.restoredDocuments} docs, ${res.restoredPages} págs. e ${res.restoredFolders} pastas.`,
+      error: ''
+    };
+    showToast('Backup restaurado com sucesso!');
+  } catch (error) {
+    state.backupState = {
+      busy: false,
+      percent: 0,
+      message: '',
+      error: error?.message || 'Erro ao restaurar arquivo de backup.'
+    };
+    showToast(state.backupState.error);
+  }
+  if (state.view === 'settings') render();
+}
+
 async function handleRequestPersistence() {
   const granted = await requestPersistentStorage();
   await refreshSettingsData();
@@ -544,8 +635,8 @@ function render() {
       break;
     }
 
-    case 'viewer':
-      viewFragment = renderDocumentViewer({
+    case 'viewer': {
+      const vw = renderDocumentViewer({
         docBundle: state.currentDocBundle,
         folders: state.folders,
         ocrLang: state.ocrLang,
@@ -589,11 +680,16 @@ function render() {
         },
         onExportPdf: handleExportPdf,
         onRunOcrThenPdf: handleRunOcrThenPdf,
+        onShareLastPdf: handleShareLastPdf,
         onDownloadLastPdf: handleDownloadLastPdf,
         onOpenLastPdf: handleOpenLastPdf,
         onToast: showToast
       });
+      viewFragment = vw.fragment;
+      mountFn = vw.mount;
+      activeViewCleanup = vw.cleanup;
       break;
+    }
 
     case 'folders':
       viewFragment = renderFoldersView({
@@ -603,6 +699,11 @@ function render() {
         onCreateFolder: async (name, color) => {
           await createFolder(name, color);
           showToast(`Pasta "${name}" criada.`);
+          await navigate('folders');
+        },
+        onRenameFolder: async (folderId, name) => {
+          await renameFolder(folderId, name);
+          showToast(`Pasta renomeada para "${name}".`);
           await navigate('folders');
         },
         onDeleteFolder: async (folderId) => {
@@ -626,6 +727,7 @@ function render() {
         offlineStatus: state.offlineStatus,
         offlineBusy: state.offlineBusy,
         offlineMessage: state.offlineMessage,
+        backupState: state.backupState,
         ocrLang: state.ocrLang,
         onBack: () => navigate('home'),
         onOpenInstallGuide: openInstallGuide,
@@ -636,6 +738,8 @@ function render() {
           await setSetting(SETTING_OCR_LANG, lang);
         },
         onPrepareOffline: handlePrepareOffline,
+        onExportBackup: handleExportBackup,
+        onRestoreBackup: handleRestoreBackup,
         onRequestPersistence: handleRequestPersistence,
         onOpenPrivacy: () => navigate('privacy')
       });
