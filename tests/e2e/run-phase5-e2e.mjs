@@ -98,7 +98,7 @@ async function run() {
       false,
       'fflate não deve ser carregado na tela inicial'
     );
-    assert.equal((await page.textContent('[data-testid="app-footer"]'))?.trim(), 'Copyright © Jhamad');
+    assert.equal((await page.textContent('[data-testid="app-footer"]'))?.trim(), 'Copyright © 2026 Jhamad');
 
     // 3. Cria pasta e renomeia pasta via UI
     await page.click('[data-testid="nav-folders"]');
@@ -246,7 +246,7 @@ async function run() {
     await page.click('[data-testid="viewer-back"]');
     await page.click('[data-testid="nav-settings"]');
     await page.waitForSelector('[data-testid="backup-card"]');
-    assert.equal((await page.textContent('[data-testid="app-footer"]'))?.trim(), 'Copyright © Jhamad');
+    assert.equal((await page.textContent('[data-testid="app-footer"]'))?.trim(), 'Copyright © 2026 Jhamad');
 
     const [zipDownload] = await Promise.all([
       page.waitForEvent('download', { timeout: 20000 }),
@@ -289,7 +289,7 @@ async function run() {
     assert.equal(consoleErrors.length, 0, `Erros de console: ${consoleErrors.join(' | ')}`);
 
     console.log(
-      `E2E FASE 5 APROVADO: backup/restauração .zip (${(zipSize / 1024).toFixed(1)} KB, fflate lazy fora do precache), busca OCR restaurada, renomeação de pasta, pinch-to-zoom 1x<->2.5x, Web Share + fallback download, rodapé "Copyright © Jhamad" e 0 requisições externas.`
+      `E2E FASE 5 APROVADO: backup/restauração .zip (${(zipSize / 1024).toFixed(1)} KB, fflate lazy fora do precache), busca OCR restaurada, renomeação de pasta, pinch-to-zoom 1x<->2.5x, Web Share + fallback download, rodapé "Copyright © 2026 Jhamad" e 0 requisições externas.`
     );
 
     await ctx.close();

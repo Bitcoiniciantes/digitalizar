@@ -187,7 +187,7 @@ async function run() {
     // 1) App Shell carregado integralmente pelo Service Worker após reload OFFLINE
     await page.reload({ waitUntil: 'load' });
     await page.waitForSelector('[data-testid="btn-scan"]', { timeout: 15000 });
-    assert.equal((await page.textContent('[data-testid="app-footer"]'))?.trim(), 'Copyright © Jhamad');
+    assert.equal((await page.textContent('[data-testid="app-footer"]'))?.trim(), 'Copyright © 2026 Jhamad');
 
     // 2) OpenCV OFFLINE: importa imagem, detecta 4 cantos, aplica warpPerspective + filtro e salva
     await page.setInputFiles('[data-testid="home-gallery-input"]', testPhotoPath);

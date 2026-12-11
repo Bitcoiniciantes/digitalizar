@@ -166,7 +166,7 @@ async function run() {
 
     // Rodapé discreto presente na Home com texto exato e sem overflow horizontal
     const homeFooterText = (await page.textContent('[data-testid="app-footer"]'))?.trim();
-    assert.equal(homeFooterText, 'Copyright © Jhamad', 'Rodapé da Home deve exibir "Copyright © Jhamad"');
+    assert.equal(homeFooterText, 'Copyright © 2026 Jhamad', 'Rodapé da Home deve exibir "Copyright © 2026 Jhamad"');
 
     // Navega para Câmera -> Home -> Configurações -> Privacidade
     await page.click('[data-testid="btn-scan"]');
@@ -179,14 +179,14 @@ async function run() {
     await page.waitForSelector('[data-testid="storage-card"]');
     assert.equal(
       (await page.textContent('[data-testid="app-footer"]'))?.trim(),
-      'Copyright © Jhamad',
+      'Copyright © 2026 Jhamad',
       'Rodapé deve aparecer em Configurações'
     );
     await page.click('[data-testid="settings-privacy-btn"]');
     await page.waitForSelector('[data-testid="privacy-summary"]');
     assert.equal(
       (await page.textContent('[data-testid="app-footer"]'))?.trim(),
-      'Copyright © Jhamad',
+      'Copyright © 2026 Jhamad',
       'Rodapé deve aparecer em Privacidade'
     );
     await page.click('[data-testid="privacy-back"]');

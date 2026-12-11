@@ -311,7 +311,7 @@ export function renderSettingsView({
       <span class="privacy-strip__right">${ICONS.chevronRight}</span>
     </button>
 
-    <footer class="app-footer" data-testid="app-footer">Copyright © Jhamad</footer>
+    <footer class="app-footer" data-testid="app-footer">Copyright © 2026 Jhamad</footer>
   `;
 
   const restoreInput = main.querySelector('#restore-backup-input');

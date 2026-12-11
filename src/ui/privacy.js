@@ -73,7 +73,7 @@ export function renderPrivacyView({ onBack, onOpenInstallGuide }) {
       </button>
     </section>
 
-    <footer class="app-footer" data-testid="app-footer">Copyright © Jhamad</footer>
+    <footer class="app-footer" data-testid="app-footer">Copyright © 2026 Jhamad</footer>
   `;
 
   main.addEventListener('click', (event) => {
