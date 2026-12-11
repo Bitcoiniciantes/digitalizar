@@ -2,6 +2,7 @@
  * Tela de Configurações:
  * - Acesso permanente ao Guia de Instalação PWA (Seção 4.10)
  * - Aviso explícito para Safari iOS sobre política de 7 dias
+ * - Idioma do OCR local (Português obrigatório / Português + Inglês opcional)
  * - Status real do Cache Offline + botão manual "Preparar uso offline" (Decisão D4)
  * - Medidor de armazenamento local (navigator.storage.estimate) + persistência (navigator.storage.persist)
  * - Acesso à tela de Privacidade Local
@@ -9,6 +10,7 @@
 
 import { ICONS } from './icons.js';
 import { escapeHtml, formatBytes } from '../utils/fileUtils.js';
+import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
 
 /**
  * @param {{
@@ -18,8 +20,10 @@ import { escapeHtml, formatBytes } from '../utils/fileUtils.js';
  *   offlineStatus: object,
  *   offlineBusy: boolean,
  *   offlineMessage: string,
+ *   ocrLang: 'por'|'por+eng',
  *   onBack: () => void,
  *   onOpenInstallGuide: () => void,
+ *   onChangeOcrLang: (lang: 'por'|'por+eng') => Promise<void>,
  *   onPrepareOffline: () => Promise<void>,
  *   onRequestPersistence: () => Promise<void>,
  *   onOpenPrivacy: () => void
@@ -32,8 +36,10 @@ export function renderSettingsView({
   offlineStatus,
   offlineBusy,
   offlineMessage,
+  ocrLang,
   onBack,
   onOpenInstallGuide,
+  onChangeOcrLang,
   onPrepareOffline,
   onRequestPersistence,
   onOpenPrivacy
@@ -84,14 +90,87 @@ export function renderSettingsView({
     ? `${formatBytes(storageStatus.usage)} usados${storageStatus.quota ? ` de ${formatBytes(storageStatus.quota)}` : ''}`
     : 'Estimativa não suportada neste navegador';
 
-  const offlineBadgeText = offlineStatus.appShellReady
-    ? 'App Shell em cache'
-    : offlineStatus.swActive
-      ? 'Service Worker ativo'
-      : 'Aguardando cache';
+  const eng = offlineStatus.engines || {};
+  const allCoreReady = Boolean(offlineStatus.appShellReady && eng.opencv && eng.ocrCore && eng.porModel);
+  const offlineBadgeText = allCoreReady
+    ? 'Pronto para modo avião'
+    : offlineStatus.appShellReady
+      ? 'App Shell em cache'
+      : offlineStatus.swActive
+        ? 'Service Worker ativo'
+        : 'Sob demanda';
 
   main.innerHTML = `
     ${iosSevenDayAlertHtml}
+
+    <section class="card" data-testid="ocr-lang-card">
+      <div class="card__header">
+        <h2 class="card__title">${ICONS.doc} <span>Idioma do OCR local</span></h2>
+        <span class="badge badge--accent">${ocrLang === OCR_LANGUAGES.POR_ENG ? 'por+eng' : 'por'}</span>
+      </div>
+      <p class="card__desc">
+        Escolha quais modelos locais (<code>tessdata_fast</code>) usar ao extrair texto de documentos.
+      </p>
+      <div class="segmented" role="radiogroup" aria-label="Idioma do OCR">
+        <button
+          type="button"
+          class="segmented__btn ${ocrLang === OCR_LANGUAGES.POR ? 'segmented__btn--active' : ''}"
+          aria-pressed="${ocrLang === OCR_LANGUAGES.POR}"
+          data-ocr-lang="por"
+          data-testid="ocr-lang-por"
+        >
+          Português (0,95 MB)
+        </button>
+        <button
+          type="button"
+          class="segmented__btn ${ocrLang === OCR_LANGUAGES.POR_ENG ? 'segmented__btn--active' : ''}"
+          aria-pressed="${ocrLang === OCR_LANGUAGES.POR_ENG}"
+          data-ocr-lang="por+eng"
+          data-testid="ocr-lang-por-eng"
+        >
+          PT + Inglês (+1,87 MB)
+        </button>
+      </div>
+    </section>
+
+    <section class="card" data-testid="offline-cache-card">
+      <div class="card__header">
+        <h2 class="card__title">${ICONS.wifiOff} <span>Uso offline (Modo Avião)</span></h2>
+        <span class="badge ${allCoreReady || offlineStatus.appShellReady ? 'badge--accent' : ''}">${escapeHtml(offlineBadgeText)}</span>
+      </div>
+      <div class="engine-status-grid">
+        <div class="engine-pill">
+          <span class="engine-pill__name">OpenCV 4.10</span>
+          <span class="engine-pill__state ${eng.opencv ? 'engine-pill__state--ok' : ''}">${eng.opencv ? 'Em cache' : 'Sob demanda'}</span>
+        </div>
+        <div class="engine-pill">
+          <span class="engine-pill__name">OCR WASM (1-thread)</span>
+          <span class="engine-pill__state ${eng.ocrCore ? 'engine-pill__state--ok' : ''}">${eng.ocrCore ? 'Em cache' : 'Sob demanda'}</span>
+        </div>
+        <div class="engine-pill">
+          <span class="engine-pill__name">Modelo Português</span>
+          <span class="engine-pill__state ${eng.porModel ? 'engine-pill__state--ok' : ''}">${eng.porModel ? 'Em cache' : 'Sob demanda'}</span>
+        </div>
+        <div class="engine-pill">
+          <span class="engine-pill__name">Modelo Inglês (opc.)</span>
+          <span class="engine-pill__state ${eng.engModel ? 'engine-pill__state--ok' : ''}">${eng.engModel ? 'Em cache' : ocrLang === OCR_LANGUAGES.POR_ENG ? 'A baixar' : 'Desativado'}</span>
+        </div>
+      </div>
+      <p class="card__desc">
+        Baixa somente a única variante WASM single-thread compatível com seu celular (sem SharedArrayBuffer).
+      </p>
+      ${offlineMessage ? `<p class="card__desc" style="color: var(--accent-strong);">${escapeHtml(offlineMessage)}</p>` : ''}
+      <button
+        type="button"
+        class="btn btn--primary btn--full"
+        data-action="prepare-offline"
+        data-testid="btn-prepare-offline"
+        ${offlineBusy ? 'disabled' : ''}
+      >
+        ${ICONS.download}
+        <span>${offlineBusy ? 'Preparando arquivos offline...' : 'Preparar uso offline'}</span>
+      </button>
+    </section>
 
     <section class="card">
       <div class="card__header">
@@ -104,29 +183,6 @@ export function renderSettingsView({
       <button type="button" class="btn btn--secondary btn--full" data-action="open-install-guide" data-testid="settings-open-install-guide">
         ${ICONS.download}
         <span>Abrir guia de instalação (iOS e Android)</span>
-      </button>
-    </section>
-
-    <section class="card" data-testid="offline-cache-card">
-      <div class="card__header">
-        <h2 class="card__title">${ICONS.wifiOff} <span>Uso offline (Modo Avião)</span></h2>
-        <span class="badge ${offlineStatus.appShellReady ? 'badge--accent' : ''}">${escapeHtml(offlineBadgeText)}</span>
-      </div>
-      <p class="card__desc">
-        Arquivos em cache local: <strong>${offlineStatus.cachedEntriesCount}</strong> •
-        OpenCV 4.10: <strong>${offlineStatus.engines?.opencv ? 'Em cache' : 'Sob demanda (9,9 MB)'}</strong>.
-        O motor OCR WASM single-thread PT-BR entra na Fase 3 (sem dependência de SharedArrayBuffer).
-      </p>
-      ${offlineMessage ? `<p class="card__desc" style="color: var(--accent-strong);">${escapeHtml(offlineMessage)}</p>` : ''}
-      <button
-        type="button"
-        class="btn btn--primary btn--full"
-        data-action="prepare-offline"
-        data-testid="btn-prepare-offline"
-        ${offlineBusy ? 'disabled' : ''}
-      >
-        ${ICONS.download}
-        <span>${offlineBusy ? 'Preparando arquivos offline...' : 'Preparar uso offline'}</span>
       </button>
     </section>
 
@@ -176,6 +232,13 @@ export function renderSettingsView({
   `;
 
   main.addEventListener('click', async (event) => {
+    const langBtn = event.target.closest('[data-ocr-lang]');
+    if (langBtn) {
+      const nextLang = langBtn.dataset.ocrLang === OCR_LANGUAGES.POR_ENG ? OCR_LANGUAGES.POR_ENG : OCR_LANGUAGES.POR;
+      await onChangeOcrLang(nextLang);
+      return;
+    }
+
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
 

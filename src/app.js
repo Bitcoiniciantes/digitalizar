@@ -15,13 +15,16 @@ import {
   getSetting,
   listDocuments,
   listFolders,
+  savePagesOcr,
   setSetting,
-  updateDocument
+  updateDocument,
+  updatePageEditedOcrText
 } from './database/documentRepository.js';
 import { InstallController } from './pwa/installGuide.js';
 import { getOfflineCacheStatus, prepareOfflineUsage } from './pwa/offlineAssets.js';
 import { processGalleryFiles } from './camera/galleryService.js';
 import { ScanSession } from './scanner/scanner.js';
+import { OCR_LANGUAGES, OcrRunner } from './ocr/ocrEngine.js';
 import { ObjectUrlRegistry } from './utils/fileUtils.js';
 
 import { renderHomeView } from './ui/home.js';
@@ -35,11 +38,13 @@ import { createInstallModal } from './ui/installModal.js';
 
 const SETTING_BANNER_DISMISSED = 'pwaBannerDismissed';
 const SETTING_LIVE_EDGES = 'liveEdgeDetectionEnabled';
+const SETTING_OCR_LANG = 'ocrLanguage';
 
 const rootEl = document.getElementById('app');
 const urlRegistry = new ObjectUrlRegistry();
 const installController = new InstallController();
 const scanSession = new ScanSession();
+const ocrRunner = new OcrRunner();
 
 let activeViewCleanup = null;
 
@@ -49,6 +54,13 @@ const state = {
   editorMode: 'crop', // 'crop' | 'enhance'
   editorShowSliders: false,
   liveDetectionEnabled: false,
+  ocrLang: OCR_LANGUAGES.POR,
+  ocrState: {
+    running: false,
+    percent: 0,
+    statusText: '',
+    error: ''
+  },
   homeBusyMessage: '',
   documents: [],
   folders: [],
@@ -96,12 +108,24 @@ function renderToastOnly() {
   rootEl.appendChild(toast);
 }
 
+/**
+ * Atualiza a barra de progresso do OCR sem destruir os campos/imagens do Visualizador.
+ */
+function updateOcrProgressDomOnly() {
+  const statusEl = rootEl.querySelector('[data-el="ocr-status-text"]');
+  const pctEl = rootEl.querySelector('[data-el="ocr-status-pct"]');
+  const fillEl = rootEl.querySelector('[data-el="ocr-meter-fill"]');
+  if (statusEl) statusEl.textContent = state.ocrState.statusText;
+  if (pctEl) pctEl.textContent = `${state.ocrState.percent}%`;
+  if (fillEl) fillEl.style.width = `${Math.max(4, state.ocrState.percent)}%`;
+}
+
 function cleanupCurrentView() {
   if (typeof activeViewCleanup === 'function') {
     try {
       activeViewCleanup();
     } catch {
-      // ignora erro de limpeza isolado
+      // ignora erro isolado
     }
     activeViewCleanup = null;
   }
@@ -128,9 +152,14 @@ async function refreshSettingsData() {
 }
 
 async function navigate(view, params = {}) {
+  // Se o usuário sair do visualizador durante um OCR ativo, encerra o worker para liberar RAM
+  if (state.view === 'viewer' && view !== 'viewer' && ocrRunner.isRunning) {
+    await ocrRunner.cancel();
+    state.ocrState = { running: false, percent: 0, statusText: '', error: '' };
+  }
+
   cleanupCurrentView();
 
-  // Ao iniciar uma nova digitalização a partir da Home, reseta sessão anterior
   if (view === 'camera' && params.resetSession !== false && state.view === 'home') {
     scanSession.reset();
     if (state.activeFolderId && state.activeFolderId !== 'ALL' && state.activeFolderId !== 'NONE') {
@@ -155,6 +184,7 @@ async function navigate(view, params = {}) {
   } else if (view === 'editor') {
     state.folders = await listFolders();
   } else if (view === 'viewer' && params.docId) {
+    state.ocrState = { running: false, percent: 0, statusText: '', error: '' };
     const [bundle, folders] = await Promise.all([getDocumentWithPages(params.docId), listFolders()]);
     state.currentDocBundle = bundle;
     state.folders = folders;
@@ -163,6 +193,67 @@ async function navigate(view, params = {}) {
   }
 
   render();
+}
+
+async function handleRunOcr(docId) {
+  if (ocrRunner.isRunning) return;
+  const bundle = await getDocumentWithPages(docId);
+  if (!bundle || bundle.pages.length === 0) {
+    showToast('Nenhuma página encontrada para executar OCR.');
+    return;
+  }
+
+  state.currentDocBundle = bundle;
+  state.ocrState = {
+    running: true,
+    percent: 2,
+    statusText: 'Iniciando motor OCR local...',
+    error: ''
+  };
+  render();
+
+  try {
+    await ocrRunner.runSequential(bundle.pages, {
+      lang: state.ocrLang,
+      onProgress: ({ percent, statusText }) => {
+        state.ocrState.percent = percent;
+        state.ocrState.statusText = statusText;
+        updateOcrProgressDomOnly();
+      },
+      onPageDone: async (pageId, ocrData) => {
+        // Salva incrementalmente página a página para não perder progresso se o celular minimizar o app
+        const updated = await savePagesOcr(docId, new Map([[pageId, ocrData]]));
+        if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
+          state.currentDocBundle = updated;
+        }
+      }
+    });
+
+    state.ocrState = { running: false, percent: 100, statusText: '', error: '' };
+    if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
+      state.currentDocBundle = await getDocumentWithPages(docId);
+      showToast('Texto reconhecido e salvo localmente!');
+      render();
+    }
+  } catch (error) {
+    const isCancelled = error?.code === 'OCR_CANCELLED';
+    state.ocrState = {
+      running: false,
+      percent: 0,
+      statusText: '',
+      error: isCancelled ? '' : error?.message || 'Erro ao executar OCR local.'
+    };
+    if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
+      state.currentDocBundle = await getDocumentWithPages(docId);
+      showToast(isCancelled ? 'OCR cancelado.' : 'OCR interrompido.');
+      render();
+    }
+  }
+}
+
+async function handleCancelOcr() {
+  if (!ocrRunner.isRunning) return;
+  await ocrRunner.cancel();
 }
 
 async function handleImportFromHomeGallery(files) {
@@ -258,10 +349,14 @@ async function handlePrepareOffline() {
   state.offlineMessage = 'Verificando cache local...';
   render();
   try {
-    state.offlineStatus = await prepareOfflineUsage(({ message }) => {
-      state.offlineMessage = message;
+    state.offlineStatus = await prepareOfflineUsage({
+      includeEnglish: state.ocrLang === OCR_LANGUAGES.POR_ENG,
+      onProgress: ({ message }) => {
+        state.offlineMessage = message;
+        if (state.view === 'settings') render();
+      }
     });
-    showToast('Cache offline preparado com sucesso.');
+    showToast('Cache offline preparado com sucesso!');
   } catch (error) {
     state.offlineMessage = error.message || 'Não foi possível preparar o cache offline.';
     showToast(state.offlineMessage);
@@ -353,6 +448,8 @@ function render() {
       viewFragment = renderDocumentViewer({
         docBundle: state.currentDocBundle,
         folders: state.folders,
+        ocrLang: state.ocrLang,
+        ocrState: state.ocrState,
         urlRegistry,
         onBack: () => navigate('home'),
         onEditPages: async (docId) => {
@@ -380,7 +477,16 @@ function render() {
           state.currentDocBundle = null;
           showToast('Documento excluído permanentemente.');
           await navigate('home');
-        }
+        },
+        onRunOcr: handleRunOcr,
+        onCancelOcr: handleCancelOcr,
+        onSavePageOcrText: async (docId, pageId, editedText) => {
+          const updated = await updatePageEditedOcrText(docId, pageId, editedText);
+          state.currentDocBundle = updated;
+          showToast('Texto editado salvo e indexado para busca!');
+          render();
+        },
+        onToast: showToast
       });
       break;
 
@@ -415,8 +521,15 @@ function render() {
         offlineStatus: state.offlineStatus,
         offlineBusy: state.offlineBusy,
         offlineMessage: state.offlineMessage,
+        ocrLang: state.ocrLang,
         onBack: () => navigate('home'),
         onOpenInstallGuide: openInstallGuide,
+        onChangeOcrLang: async (lang) => {
+          state.ocrLang = lang;
+          showToast(lang === OCR_LANGUAGES.POR_ENG ? 'OCR definido para Português + Inglês.' : 'OCR definido para Português.');
+          render();
+          await setSetting(SETTING_OCR_LANG, lang);
+        },
         onPrepareOffline: handlePrepareOffline,
         onRequestPersistence: handleRequestPersistence,
         onOpenPrivacy: () => navigate('privacy')
@@ -500,7 +613,6 @@ function render() {
 async function bootstrap() {
   installController.init();
   installController.subscribe(() => {
-    // Evita destruir sessão de câmera/recorte em andamento por evento em background
     if (state.view === 'home' || state.view === 'settings' || state.installModalOpen) {
       render();
     }
@@ -517,12 +629,14 @@ async function bootstrap() {
 
   requestPersistentStorage().catch(() => {});
 
-  const [dismissed, liveEdges] = await Promise.all([
+  const [dismissed, liveEdges, savedLang] = await Promise.all([
     getSetting(SETTING_BANNER_DISMISSED, false),
-    getSetting(SETTING_LIVE_EDGES, false)
+    getSetting(SETTING_LIVE_EDGES, false),
+    getSetting(SETTING_OCR_LANG, OCR_LANGUAGES.POR)
   ]);
   state.bannerDismissed = Boolean(dismissed);
   state.liveDetectionEnabled = Boolean(liveEdges);
+  state.ocrLang = savedLang === OCR_LANGUAGES.POR_ENG ? OCR_LANGUAGES.POR_ENG : OCR_LANGUAGES.POR;
 
   await refreshHomeData();
   render();

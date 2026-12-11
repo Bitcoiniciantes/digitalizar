@@ -10,3 +10,4 @@ Thumbs.db
 .env
 .env.*
 public/opencv/opencv.js
+public/tesseract/

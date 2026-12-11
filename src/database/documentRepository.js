@@ -5,6 +5,7 @@
 
 import { openDatabase, reqToPromise, STORES, txDone } from './db.js';
 import { createId, normalizeForSearch } from '../utils/fileUtils.js';
+import { buildDocumentOcrText } from '../ocr/ocrLayout.js';
 
 /**
  * Valida que um campo de imagem seja obrigatoriamente Blob binário (ou null/undefined se opcional).
@@ -207,6 +208,99 @@ export async function updateDocument(documentId, patch) {
   store.put(updated);
   await txDone(tx);
   return updated;
+}
+
+/**
+ * Atualiza o campo ocrData de uma ou várias páginas de um documento e reindexa
+ * automaticamente `ocrFullText` e `ocrNormalizedText` no documento para busca local.
+ *
+ * @param {string} documentId
+ * @param {Map<string, object>|Record<string, object>} pageOcrEntries
+ */
+export async function savePagesOcr(documentId, pageOcrEntries) {
+  const db = await openDatabase();
+  const entriesMap =
+    pageOcrEntries instanceof Map ? pageOcrEntries : new Map(Object.entries(pageOcrEntries || {}));
+
+  const tx = db.transaction([STORES.DOCUMENTS, STORES.PAGES], 'readwrite');
+  const docStore = tx.objectStore(STORES.DOCUMENTS);
+  const pageStore = tx.objectStore(STORES.PAGES);
+  const pageIndex = pageStore.index('documentId');
+
+  const doc = await reqToPromise(docStore.get(documentId));
+  if (!doc) {
+    throw new Error(`Documento não encontrado: ${documentId}`);
+  }
+
+  const rawPages = await reqToPromise(pageIndex.getAll(documentId));
+  const now = Date.now();
+  const pageMap = new Map();
+
+  for (const page of rawPages) {
+    const incoming = entriesMap.get(page.id);
+    const nextPage = incoming
+      ? { ...page, ocrData: incoming, updatedAt: now }
+      : page;
+    if (incoming) {
+      pageStore.put(nextPage);
+    }
+    pageMap.set(nextPage.id, nextPage);
+  }
+
+  // Ordena conforme pageOrder para manter texto agregado na ordem real das páginas
+  const orderedPages = [];
+  for (const pid of doc.pageOrder || []) {
+    const found = pageMap.get(pid);
+    if (found) {
+      orderedPages.push(found);
+      pageMap.delete(pid);
+    }
+  }
+  for (const remaining of pageMap.values()) orderedPages.push(remaining);
+
+  const ocrFullText = buildDocumentOcrText(orderedPages);
+  const updatedDoc = {
+    ...doc,
+    ocrFullText,
+    ocrNormalizedText: normalizeForSearch(ocrFullText),
+    updatedAt: now
+  };
+
+  docStore.put(updatedDoc);
+  await txDone(tx);
+  return { document: updatedDoc, pages: orderedPages };
+}
+
+/**
+ * Atualiza somente o texto editado pelo usuário de uma página específica (separado da imagem),
+ * preservando integralmente palavras e bboxes originais para o PDF pesquisável.
+ *
+ * @param {string} documentId
+ * @param {string} pageId
+ * @param {string} editedText
+ */
+export async function updatePageEditedOcrText(documentId, pageId, editedText) {
+  const bundle = await getDocumentWithPages(documentId);
+  if (!bundle) throw new Error(`Documento não encontrado: ${documentId}`);
+
+  const page = bundle.pages.find((p) => p.id === pageId);
+  if (!page) throw new Error(`Página não encontrada: ${pageId}`);
+
+  const nextOcrData = {
+    ...(page.ocrData || {
+      lang: 'por',
+      text: '',
+      confidence: 0,
+      imageWidth: page.width || 0,
+      imageHeight: page.height || 0,
+      lines: [],
+      words: []
+    }),
+    editedText: String(editedText ?? ''),
+    updatedAt: Date.now()
+  };
+
+  return savePagesOcr(documentId, new Map([[pageId, nextOcrData]]));
 }
 
 /**

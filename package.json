@@ -15,7 +15,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "node tests/e2e/run-phase1-e2e.mjs",
-    "test:e2e:phase2": "node tests/e2e/run-phase2-e2e.mjs"
+    "test:e2e:phase2": "node tests/e2e/run-phase2-e2e.mjs",
+    "test:e2e:phase3": "node tests/e2e/run-phase3-e2e.mjs"
   },
   "devDependencies": {
     "@techstark/opencv-js": "4.10.0-release.1",
@@ -24,5 +25,8 @@
     "vite": "^8.4.2",
     "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "tesseract.js": "7.0.0"
   }
 }

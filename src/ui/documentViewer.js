@@ -1,33 +1,52 @@
 /**
- * Visualizador de Documento (Fase 1: metadados, páginas via Blob/ObjectURL,
- * renomear, mover de pasta e exclusão integral).
- * Pinch-to-zoom, OCR editável e exportação PDF serão integrados nas Fases 3, 4 e 5.
+ * Visualizador de Documento (Fases 1, 2 e 3):
+ * - Metadados, renomear, pasta, páginas via Blob/ObjectURL, reedição não destrutiva e exclusão integral
+ * - OCR 100% local em português (por / por+eng): barra de progresso, cancelar, tratamento de erro/minimização,
+ *   cópia 1-toque, edição do texto separada da imagem e indexação imediata para busca local
  */
 
 import { ICONS } from './icons.js';
-import { escapeHtml, formatBytes, formatDatePtBr } from '../utils/fileUtils.js';
+import { copyToClipboard, escapeHtml, formatBytes, formatDatePtBr } from '../utils/fileUtils.js';
+import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
 
 /**
  * @param {{
  *   docBundle: { document: object, pages: Array<object> } | null,
  *   folders: Array<object>,
+ *   ocrLang: 'por'|'por+eng',
+ *   ocrState: {
+ *     running: boolean,
+ *     percent: number,
+ *     statusText: string,
+ *     error: string
+ *   },
  *   urlRegistry: import('../utils/fileUtils.js').ObjectUrlRegistry,
  *   onBack: () => void,
  *   onEditPages: (docId: string) => Promise<void>,
  *   onRename: (docId: string, title: string) => Promise<void>,
  *   onChangeFolder: (docId: string, folderId: string|null) => Promise<void>,
- *   onDelete: (docId: string) => Promise<void>
+ *   onDelete: (docId: string) => Promise<void>,
+ *   onRunOcr: (docId: string) => Promise<void>,
+ *   onCancelOcr: () => Promise<void>,
+ *   onSavePageOcrText: (docId: string, pageId: string, text: string) => Promise<void>,
+ *   onToast: (msg: string) => void
  * }} props
  */
 export function renderDocumentViewer({
   docBundle,
   folders,
+  ocrLang,
+  ocrState,
   urlRegistry,
   onBack,
   onEditPages,
   onRename,
   onChangeFolder,
-  onDelete
+  onDelete,
+  onRunOcr,
+  onCancelOcr,
+  onSavePageOcrText,
+  onToast
 }) {
   const fragment = document.createDocumentFragment();
 
@@ -57,6 +76,10 @@ export function renderDocumentViewer({
   }
 
   const { document: doc, pages } = docBundle;
+  const hasAnyOcr = pages.some((p) => p.ocrData && (p.ocrData.editedText || p.ocrData.text || p.ocrData.words?.length));
+  const totalWords = pages.reduce((acc, p) => acc + (p.ocrData?.words?.length || 0), 0);
+  const ocrPagesCount = pages.filter((p) => Boolean(p.ocrData)).length;
+  const langLabel = ocrLang === OCR_LANGUAGES.POR_ENG ? 'Português + Inglês' : 'Português';
 
   header.innerHTML = `
     <div class="top-bar__left">
@@ -66,10 +89,10 @@ export function renderDocumentViewer({
       <h1 class="top-bar__title" data-testid="viewer-title">${escapeHtml(doc.title)}</h1>
     </div>
     <div class="top-bar__actions">
-      <button type="button" class="icon-btn icon-btn--accent" data-action="edit-pages" aria-label="Editar páginas" data-testid="viewer-edit-pages">
+      <button type="button" class="icon-btn icon-btn--accent" data-action="edit-pages" aria-label="Editar páginas" data-testid="viewer-edit-pages" ${ocrState.running ? 'disabled' : ''}>
         ${ICONS.edit}
       </button>
-      <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Excluir documento" data-testid="viewer-delete">
+      <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Excluir documento" data-testid="viewer-delete" ${ocrState.running ? 'disabled' : ''}>
         ${ICONS.trash}
       </button>
     </div>
@@ -99,6 +122,78 @@ export function renderDocumentViewer({
     )
   ].join('');
 
+  const ocrProgressHtml = ocrState.running
+    ? `
+      <div class="ocr-progress" data-testid="ocr-progress">
+        <div class="ocr-progress__top">
+          <span data-el="ocr-status-text">${escapeHtml(ocrState.statusText || 'Reconhecendo texto...')}</span>
+          <span class="ocr-progress__pct" data-el="ocr-status-pct">${ocrState.percent}%</span>
+        </div>
+        <div class="meter" aria-hidden="true">
+          <div class="meter__fill" data-el="ocr-meter-fill" style="width:${Math.max(4, ocrState.percent)}%"></div>
+        </div>
+        <button type="button" class="btn btn--danger btn--full" data-action="cancel-ocr" data-testid="btn-cancel-ocr">
+          ${ICONS.close}
+          <span>Cancelar OCR</span>
+        </button>
+      </div>
+    `
+    : '';
+
+  const ocrErrorHtml =
+    !ocrState.running && ocrState.error
+      ? `
+        <div class="card card--warning" data-testid="ocr-error-banner">
+          <p class="card__title">${ICONS.alert} <span>OCR interrompido</span></p>
+          <p class="card__desc">${escapeHtml(ocrState.error)}</p>
+        </div>
+      `
+      : '';
+
+  const ocrTextBlocksHtml = hasAnyOcr
+    ? `
+      <div class="ocr-actions-row">
+        <button type="button" class="btn btn--secondary" data-action="copy-all-ocr" data-testid="btn-copy-ocr">
+          ${ICONS.copy}
+          <span>Copiar texto</span>
+        </button>
+      </div>
+      ${pages
+        .map((page, index) => {
+          const currentText = page.ocrData?.editedText ?? page.ocrData?.text ?? '';
+          const wordsCount = page.ocrData?.words?.length || 0;
+          const conf = page.ocrData?.confidence ?? 0;
+          return `
+            <div class="ocr-page-block" data-ocr-page-id="${escapeHtml(page.id)}">
+              <div class="section-header" style="margin-top:0;">
+                <label class="field__label" for="ocr-text-${index}">
+                  Página ${index + 1} (${wordsCount} palavras${conf > 0 ? ` • ${conf}% conf.` : ''})
+                </label>
+              </div>
+              <textarea
+                id="ocr-text-${index}"
+                class="ocr-textarea"
+                data-ocr-input="${escapeHtml(page.id)}"
+                data-testid="ocr-textarea-${index}"
+                placeholder="Nenhum texto detectado nesta página. Você pode digitar manualmente."
+              >${escapeHtml(currentText)}</textarea>
+              <button
+                type="button"
+                class="btn btn--ghost"
+                data-action="save-page-ocr"
+                data-page-id="${escapeHtml(page.id)}"
+                data-testid="btn-save-ocr-text-${index}"
+              >
+                ${ICONS.check}
+                <span>Salvar edição do texto (Pág. ${index + 1})</span>
+              </button>
+            </div>
+          `;
+        })
+        .join('')}
+    `
+    : `<p class="card__desc">Extraia o texto impresso 100% no seu celular para copiar, editar, pesquisar e gerar PDF pesquisável.</p>`;
+
   const pagesHtml =
     pages.length === 0
       ? `<div class="card"><p class="card__desc">Este documento não possui páginas registradas.</p></div>`
@@ -119,6 +214,41 @@ export function renderDocumentViewer({
           .join('');
 
   main.innerHTML = `
+    <section class="card card--accent" data-testid="ocr-card">
+      <div class="card__header">
+        <h2 class="card__title">${ICONS.doc} <span>Texto OCR (100% Local)</span></h2>
+        <span class="badge badge--accent">${escapeHtml(langLabel)}</span>
+      </div>
+
+      ${
+        hasAnyOcr && !ocrState.running
+          ? `<p class="card__desc" data-testid="ocr-summary">${ocrPagesCount}/${pages.length} pág. processadas • ${totalWords} palavras com coordenadas (bbox) salvas.</p>`
+          : ''
+      }
+
+      ${ocrProgressHtml}
+      ${ocrErrorHtml}
+
+      ${
+        !ocrState.running
+          ? `
+            <button
+              type="button"
+              class="btn btn--primary btn--full"
+              data-action="run-ocr"
+              data-testid="btn-run-ocr"
+              ${pages.length === 0 ? 'disabled' : ''}
+            >
+              ${ICONS.doc}
+              <span>${hasAnyOcr ? 'Refazer OCR nas páginas' : 'Reconhecer texto (OCR)'}</span>
+            </button>
+          `
+          : ''
+      }
+
+      ${ocrTextBlocksHtml}
+    </section>
+
     <section class="card">
       <form class="field" data-form="rename">
         <label class="field__label" for="doc-title-input">Título do documento</label>
@@ -143,17 +273,6 @@ export function renderDocumentViewer({
     <section class="page-stack" aria-label="Páginas do documento">
       ${pagesHtml}
     </section>
-
-    ${
-      doc.ocrFullText
-        ? `
-          <section class="card">
-            <h2 class="card__title">Texto extraído (OCR)</h2>
-            <p class="card__desc" style="white-space:pre-wrap; color: var(--text);">${escapeHtml(doc.ocrFullText)}</p>
-          </section>
-        `
-        : ''
-    }
   `;
 
   const renameForm = main.querySelector('[data-form="rename"]');
@@ -174,6 +293,35 @@ export function renderDocumentViewer({
       await onChangeFolder(doc.id, value);
     });
   }
+
+  main.addEventListener('click', async (event) => {
+    const actionEl = event.target.closest('[data-action]');
+    if (!actionEl) return;
+
+    const action = actionEl.dataset.action;
+    if (action === 'run-ocr') {
+      await onRunOcr(doc.id);
+    } else if (action === 'cancel-ocr') {
+      await onCancelOcr();
+    } else if (action === 'copy-all-ocr') {
+      const allText = Array.from(main.querySelectorAll('[data-ocr-input]'))
+        .map((el) => el.value.trim())
+        .filter(Boolean)
+        .join('\n\n');
+      if (!allText) {
+        onToast('Não há texto reconhecido para copiar.');
+        return;
+      }
+      const ok = await copyToClipboard(allText);
+      onToast(ok ? 'Texto copiado com sucesso!' : 'Não foi possível copiar automaticamente.');
+    } else if (action === 'save-page-ocr') {
+      const pageId = actionEl.dataset.pageId;
+      const textarea = main.querySelector(`[data-ocr-input="${CSS.escape(pageId)}"]`);
+      if (textarea) {
+        await onSavePageOcrText(doc.id, pageId, textarea.value);
+      }
+    }
+  });
 
   fragment.append(header, main);
   return fragment;

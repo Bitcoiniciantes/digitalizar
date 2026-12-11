@@ -1,0 +1,310 @@
+/**
+ * Motor OCR 100% local e self-hosted (Tesseract.js 7.0.0 + tesseract.js-core 7.0.0):
+ * - Zero requisições externas (workerPath, corePath e langPath sempre na mesma origem)
+ * - Variante WASM single-thread LSTM-only (sem SharedArrayBuffer, COOP ou COEP)
+ * - Controle estrito de RAM no iOS: fila sequencial (1 página por vez, 1 único worker)
+ * - Sempre chama worker.terminate() ao concluir, cancelar, falhar ou sair do fluxo
+ * - Trata minimização do app no celular (visibilitychange + watchdog) sem corromper dados
+ */
+
+import { decodeImageWithExif } from '../utils/imageUtils.js';
+import { normalizeTesseractResult } from './ocrLayout.js';
+
+export const OCR_LANGUAGES = {
+  POR: 'por',
+  POR_ENG: 'por+eng'
+};
+
+const WATCHDOG_TIMEOUT_MS = 35000;
+
+/**
+ * Converte status internos do Tesseract.js em mensagens amigáveis em português brasileiro.
+ * @param {string} status
+ * @param {number} pageNum
+ * @param {number} totalPages
+ */
+function translateOcrStatus(status, pageNum, totalPages) {
+  const suffix = totalPages > 1 ? ` (página ${pageNum} de ${totalPages})` : '';
+  switch (status) {
+    case 'loading tesseract core':
+      return 'Carregando motor OCR local (WASM)...';
+    case 'initializing tesseract':
+      return 'Inicializando motor OCR...';
+    case 'loading language traineddata':
+      return 'Carregando modelo de idioma local...';
+    case 'initializing api':
+      return 'Preparando reconhecimento em português...';
+    case 'recognizing text':
+      return `Reconhecendo texto${suffix}...`;
+    default:
+      return `Processando OCR${suffix}...`;
+  }
+}
+
+/**
+ * Resolve URLs absolutas same-origin para worker, core WASM e modelos tessdata_fast.
+ * Impede qualquer fallback silencioso para CDNs externas.
+ */
+export function getLocalTesseractPaths(origin = typeof window !== 'undefined' ? window.location.origin : '') {
+  const base = origin ? origin.replace(/\/$/, '') : '';
+  return {
+    workerPath: `${base}/tesseract/worker.min.js`,
+    corePath: `${base}/tesseract`,
+    langPath: `${base}/models`
+  };
+}
+
+/**
+ * Descobre as dimensões reais de um Blob de imagem (para registrar imageWidth/imageHeight exatos junto ao bbox).
+ * @param {Blob} blob
+ * @param {number} fallbackW
+ * @param {number} fallbackH
+ */
+async function resolveBlobDimensions(blob, fallbackW, fallbackH) {
+  if (fallbackW > 0 && fallbackH > 0) {
+    return { width: fallbackW, height: fallbackH };
+  }
+  const decoded = await decodeImageWithExif(blob);
+  try {
+    return { width: decoded.width, height: decoded.height };
+  } finally {
+    decoded.release();
+  }
+}
+
+/**
+ * Controlador de execução OCR sequencial com cancelamento e proteção contra minimização mobile.
+ */
+export class OcrRunner {
+  constructor() {
+    this.activeWorker = null;
+    this.isRunning = false;
+    this.cancelled = false;
+    this._abortReject = null;
+    this._watchdogTimer = null;
+    this._visibilityHandler = null;
+    this._wasHiddenDuringRun = false;
+  }
+
+  /**
+   * Cancela o OCR imediatamente e encerra o Web Worker para liberar memória.
+   */
+  async cancel() {
+    this.cancelled = true;
+    this._clearGuards();
+    if (this._abortReject) {
+      const rejectFn = this._abortReject;
+      this._abortReject = null;
+      rejectFn(new Error('OCR_CANCELLED'));
+    }
+    await this._terminateWorker();
+  }
+
+  async _terminateWorker() {
+    const worker = this.activeWorker;
+    this.activeWorker = null;
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+        // Ignora erro caso worker já tenha sido encerrado
+      }
+    }
+  }
+
+  _clearGuards() {
+    if (this._watchdogTimer) {
+      clearTimeout(this._watchdogTimer);
+      this._watchdogTimer = null;
+    }
+    if (this._visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._visibilityHandler);
+      this._visibilityHandler = null;
+    }
+  }
+
+  _bumpWatchdog() {
+    if (this._watchdogTimer) clearTimeout(this._watchdogTimer);
+    this._watchdogTimer = setTimeout(() => {
+      if (!this.isRunning) return;
+      const errCode = this._wasHiddenDuringRun ? 'OCR_BACKGROUND_INTERRUPTED' : 'OCR_TIMEOUT';
+      if (this._abortReject) {
+        const rejectFn = this._abortReject;
+        this._abortReject = null;
+        rejectFn(new Error(errCode));
+      }
+      this._terminateWorker();
+    }, WATCHDOG_TIMEOUT_MS);
+  }
+
+  /**
+   * Executa OCR localmente em uma lista de páginas em fila sequencial estrita (1 página por vez).
+   *
+   * @param {Array<{ id: string, processedBlob?: Blob, originalBlob?: Blob, width?: number, height?: number }>} pages
+   * @param {{
+   *   lang?: 'por'|'por+eng',
+   *   onProgress?: (info: { percent: number, statusText: string, currentPage: number, totalPages: number }) => void,
+   *   onPageDone?: (pageId: string, ocrData: object, pageIndex: number) => Promise<void>|void
+   * }} [options]
+   * @returns {Promise<Map<string, object>>} Mapa pageId -> ocrData estruturado (com words/lines/bbox)
+   */
+  async runSequential(pages, { lang = OCR_LANGUAGES.POR, onProgress, onPageDone } = {}) {
+    if (this.isRunning) {
+      throw new Error('Já existe um reconhecimento de texto em andamento.');
+    }
+    if (!Array.isArray(pages) || pages.length === 0) {
+      throw new Error('Nenhuma página disponível para reconhecimento de texto.');
+    }
+
+    const safeLang = lang === OCR_LANGUAGES.POR_ENG ? OCR_LANGUAGES.POR_ENG : OCR_LANGUAGES.POR;
+    const totalPages = pages.length;
+
+    this.isRunning = true;
+    this.cancelled = false;
+    this._wasHiddenDuringRun = false;
+
+    const results = new Map();
+    let currentPageIndex = 0;
+
+    const report = (percent, statusText) => {
+      if (typeof onProgress === 'function') {
+        onProgress({
+          percent: Math.max(0, Math.min(100, Math.round(percent))),
+          statusText,
+          currentPage: currentPageIndex + 1,
+          totalPages
+        });
+      }
+    };
+
+    const abortPromise = new Promise((_, reject) => {
+      this._abortReject = reject;
+    });
+
+    if (typeof document !== 'undefined') {
+      this._visibilityHandler = () => {
+        if (document.visibilityState === 'hidden' && this.isRunning) {
+          this._wasHiddenDuringRun = true;
+        } else if (document.visibilityState === 'visible' && this.isRunning && this._wasHiddenDuringRun) {
+          // Dá janela curta para o worker retomar após voltar do background; se travado, o watchdog recupera
+          this._bumpWatchdog();
+        }
+      };
+      document.addEventListener('visibilitychange', this._visibilityHandler);
+    }
+
+    try {
+      report(3, 'Carregando motor OCR local...');
+      this._bumpWatchdog();
+
+      // Carregamento sob demanda (lazy import) — nunca entra na abertura da tela inicial
+      const { createWorker, OEM } = await import('tesseract.js');
+      if (this.cancelled) throw new Error('OCR_CANCELLED');
+
+      const paths = getLocalTesseractPaths();
+      let workerInitError = null;
+
+      const workerPromise = createWorker(safeLang, OEM.LSTM_ONLY, {
+        workerPath: paths.workerPath,
+        corePath: paths.corePath,
+        langPath: paths.langPath,
+        workerBlobURL: false,
+        gzip: true,
+        cacheMethod: 'none', // Cache unificado via Workbox Cache Storage (evita duplicação no IndexedDB)
+        logger: (msg) => {
+          if (this.cancelled || !msg) return;
+          this._bumpWatchdog();
+          const p = Number(msg.progress) || 0;
+          const statusText = translateOcrStatus(msg.status, currentPageIndex + 1, totalPages);
+
+          if (msg.status === 'recognizing text') {
+            // 20% reservado para inicialização + 80% distribuído entre as páginas sequenciais
+            const base = 20 + (currentPageIndex / totalPages) * 80;
+            const span = (1 / totalPages) * 80;
+            report(base + p * span, statusText);
+          } else {
+            report(5 + p * 15, statusText);
+          }
+        },
+        errorHandler: (err) => {
+          workerInitError = err;
+        }
+      });
+
+      const worker = await Promise.race([workerPromise, abortPromise]);
+      this.activeWorker = worker;
+
+      if (this.cancelled) throw new Error('OCR_CANCELLED');
+      if (workerInitError) throw new Error(String(workerInitError));
+
+      // Fila sequencial estrita: 1 página por vez para proteger RAM no iPhone/Android
+      for (let i = 0; i < totalPages; i++) {
+        if (this.cancelled) throw new Error('OCR_CANCELLED');
+        currentPageIndex = i;
+        this._bumpWatchdog();
+
+        const page = pages[i];
+        const blob = page.processedBlob || page.originalBlob;
+        if (!blob) continue;
+
+        report(
+          20 + (i / totalPages) * 80,
+          totalPages > 1 ? `Reconhecendo página ${i + 1} de ${totalPages}...` : 'Reconhecendo texto...'
+        );
+
+        const dims = await resolveBlobDimensions(blob, page.width || 0, page.height || 0);
+
+        // API Tesseract.js v7: solicitar explicitamente { text: true, blocks: true } para obter palavras, linhas e bbox!
+        const recognizePromise = worker.recognize(blob, {}, { text: true, blocks: true });
+        const { data } = await Promise.race([recognizePromise, abortPromise]);
+
+        if (this.cancelled) throw new Error('OCR_CANCELLED');
+
+        const ocrData = normalizeTesseractResult(data, {
+          lang: safeLang,
+          imageWidth: dims.width,
+          imageHeight: dims.height
+        });
+
+        results.set(page.id, ocrData);
+
+        if (typeof onPageDone === 'function') {
+          await onPageDone(page.id, ocrData, i);
+        }
+      }
+
+      report(100, 'Texto reconhecido com sucesso!');
+      return results;
+    } catch (error) {
+      const msg = error?.message || String(error);
+      if (msg === 'OCR_CANCELLED') {
+        const cancelledErr = new Error('Reconhecimento de texto cancelado.');
+        cancelledErr.code = 'OCR_CANCELLED';
+        throw cancelledErr;
+      }
+      if (msg === 'OCR_BACKGROUND_INTERRUPTED') {
+        const bgErr = new Error(
+          'O reconhecimento foi interrompido porque o aplicativo foi minimizado. Toque em "Tentar novamente".'
+        );
+        bgErr.code = 'OCR_BACKGROUND_INTERRUPTED';
+        throw bgErr;
+      }
+      if (msg === 'OCR_TIMEOUT') {
+        const toErr = new Error(
+          'O reconhecimento demorou mais que o esperado no dispositivo. Toque em "Tentar novamente".'
+        );
+        toErr.code = 'OCR_TIMEOUT';
+        throw toErr;
+      }
+      throw new Error(
+        `Não foi possível concluir o OCR local (${msg}). Verifique se o modelo de idioma já está em cache.`
+      );
+    } finally {
+      this._clearGuards();
+      this._abortReject = null;
+      this.isRunning = false;
+      // Regra obrigatória: SEMPRE encerrar o worker para liberar memória WASM no iOS
+      await this._terminateWorker();
+    }
+  }
+}
