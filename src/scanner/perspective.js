@@ -4,7 +4,7 @@
  */
 
 import { createMatScope, loadOpenCV } from './opencvLoader.js';
-import { denormalizeCorners, orderCorners } from './documentDetector.js';
+import { denormalizeCorners, isValidDocumentQuad, orderCorners } from './documentDetector.js';
 import {
   canvasToBlob,
   computeBoundedSize,
@@ -48,7 +48,16 @@ export function warpAndRotateMat(cv, srcMat, normalizedCorners, rotationDeg, sco
   const srcW = srcMat.cols;
   const srcH = srcMat.rows;
 
-  const pxCorners = orderCorners(denormalizeCorners(normalizedCorners, srcW, srcH));
+  if (!Array.isArray(normalizedCorners) || normalizedCorners.length !== 4) {
+    throw new Error('Área de recorte inválida: ajuste os 4 cantos sem cruzamento e com área mínima.');
+  }
+
+  const rawPxCorners = denormalizeCorners(normalizedCorners, srcW, srcH);
+  if (!isValidDocumentQuad(rawPxCorners, srcW, srcH)) {
+    throw new Error('Área de recorte inválida: os 4 cantos devem formar uma área convexa, sem cruzamento e com tamanho mínimo.');
+  }
+
+  const pxCorners = orderCorners(rawPxCorners);
   const { width: dstW, height: dstH } = computeWarpDimensions(pxCorners, MAX_SCAN_DIMENSION);
 
   const srcTri = scope.track(

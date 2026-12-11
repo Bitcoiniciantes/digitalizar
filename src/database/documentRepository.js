@@ -4,7 +4,7 @@
  */
 
 import { openDatabase, reqToPromise, STORES, txDone } from './db.js';
-import { createId, normalizeForSearch } from '../utils/fileUtils.js';
+import { createId, normalizeForSearch, sanitizeFolderColor } from '../utils/fileUtils.js';
 import { buildDocumentOcrText } from '../ocr/ocrLayout.js';
 
 /**
@@ -140,7 +140,9 @@ export async function listDocuments({ folderId = undefined, query = '' } = {}) {
       }
       if (!normQuery) return true;
       const inTitle = normalizeForSearch(doc.title).includes(normQuery);
-      const inOcr = (doc.ocrNormalizedText || normalizeForSearch(doc.ocrFullText)).includes(normQuery);
+      const inOcr = (
+        typeof doc.ocrNormalizedText === 'string' ? doc.ocrNormalizedText : normalizeForSearch(doc.ocrFullText)
+      ).includes(normQuery);
       return inTitle || inOcr;
     })
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -349,7 +351,7 @@ export async function createFolder(name, color = '#10B981') {
   const folder = {
     id: createId('folder'),
     name: cleanName,
-    color,
+    color: sanitizeFolderColor(color),
     createdAt: Date.now()
   };
 

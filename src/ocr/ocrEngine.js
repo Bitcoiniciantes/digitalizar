@@ -8,6 +8,7 @@
  */
 
 import { decodeImageWithExif } from '../utils/imageUtils.js';
+import { translateErrorPtBr } from '../utils/fileUtils.js';
 import { normalizeTesseractResult } from './ocrLayout.js';
 
 export const OCR_LANGUAGES = {
@@ -184,6 +185,7 @@ export class OcrRunner {
 
     const results = new Map();
     let currentPageIndex = 0;
+    let runFinalized = false;
 
     const report = (percent, statusText) => {
       if (typeof onProgress === 'function') {
@@ -250,9 +252,25 @@ export class OcrRunner {
         }
       });
 
-      const worker = await Promise.race([workerPromise, abortPromise]);
-      this.activeWorker = worker;
       ocrWorkerStats.spawned += 1;
+      workerPromise.then(
+        (w) => {
+          if (this.cancelled || runFinalized) {
+            Promise.resolve(w.terminate())
+              .catch(() => {})
+              .finally(() => {
+                ocrWorkerStats.terminated += 1;
+              });
+          } else {
+            this.activeWorker = w;
+          }
+        },
+        () => {
+          ocrWorkerStats.terminated += 1;
+        }
+      );
+
+      const worker = await Promise.race([workerPromise, abortPromise]);
 
       if (this.cancelled) throw new Error('OCR_CANCELLED');
       if (workerInitError) throw new Error(String(workerInitError));
@@ -316,10 +334,15 @@ export class OcrRunner {
         toErr.code = 'OCR_TIMEOUT';
         throw toErr;
       }
+      const translated = translateErrorPtBr(error, '');
+      if (translated.startsWith('Recursos offline ausentes') || translated.startsWith('Armazenamento cheio')) {
+        throw new Error(translated);
+      }
       throw new Error(
         `Não foi possível concluir o OCR local (${msg}). Verifique se o modelo de idioma já está em cache.`
       );
     } finally {
+      runFinalized = true;
       this._clearGuards();
       this._abortReject = null;
       this.isRunning = false;

@@ -259,6 +259,8 @@ export async function createThumbnailFromSource(source, srcWidth, srcHeight) {
   canvas.height = height;
   try {
     const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, 0, 0, width, height);
@@ -292,6 +294,8 @@ export async function normalizeAndResizeImage(
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, target.width, target.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 
@@ -339,6 +343,8 @@ export async function withBlobCanvas(blob, fn, { maxDimension = MAX_SCAN_DIMENSI
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, target.width, target.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
@@ -372,6 +378,8 @@ export async function rotateImageBlob(blob, degrees) {
     canvas.width = target.width;
     canvas.height = target.height;
     const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, target.width, target.height);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
 

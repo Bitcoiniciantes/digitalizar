@@ -7,11 +7,45 @@
  * - Persistência atômica no IndexedDB (somente Blobs binários)
  */
 
-import { createId } from '../utils/fileUtils.js';
+import { createId, normalizeForSearch } from '../utils/fileUtils.js';
 import { detectDocumentCorners, getDefaultCorners } from './documentDetector.js';
 import { DEFAULT_ADJUSTMENTS, enhanceDocumentPage } from './imageEnhancer.js';
+import { buildDocumentOcrText } from '../ocr/ocrLayout.js';
 import { openDatabase, reqToPromise, STORES, txDone } from '../database/db.js';
 import { assertBinaryBlob, createDocument, getDocumentWithPages } from '../database/documentRepository.js';
+
+function cloneCorners(corners) {
+  return Array.isArray(corners)
+    ? corners.map((c) => ({ x: Number(c?.x) || 0, y: Number(c?.y) || 0 }))
+    : null;
+}
+
+function hasGeometryChanged(prevCorners, nextCorners, prevRotation, nextRotation) {
+  if ((prevRotation || 0) !== (nextRotation || 0)) return true;
+  if (!Array.isArray(prevCorners) || !Array.isArray(nextCorners) || prevCorners.length !== 4 || nextCorners.length !== 4) {
+    return true;
+  }
+  for (let i = 0; i < 4; i++) {
+    if (
+      Math.abs((prevCorners[i]?.x ?? 0) - (nextCorners[i]?.x ?? 0)) > 1e-4 ||
+      Math.abs((prevCorners[i]?.y ?? 0) - (nextCorners[i]?.y ?? 0)) > 1e-4
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function clearStaleOcrLayout(page) {
+  if (!page?.ocrData) return;
+  page.ocrData = {
+    ...page.ocrData,
+    words: [],
+    lines: [],
+    imageWidth: 0,
+    imageHeight: 0
+  };
+}
 
 function defaultDocumentTitle() {
   const now = new Date();
@@ -58,21 +92,27 @@ export class ScanSession {
     this.documentId = bundle.document.id;
     this.title = bundle.document.title;
     this.folderId = bundle.document.folderId ?? null;
-    this.pages = bundle.pages.map((p) => ({
-      id: p.id,
-      originalBlob: p.originalBlob,
-      processedBlob: p.processedBlob || p.originalBlob,
-      thumbnailBlob: p.thumbnailBlob || p.processedBlob || p.originalBlob,
-      width: p.width || 0,
-      height: p.height || 0,
-      corners: Array.isArray(p.corners) && p.corners.length === 4 ? p.corners : getDefaultCorners(0),
-      rotation: p.rotation || 0,
-      filter: p.filter || 'optimized',
-      adjustments: { ...DEFAULT_ADJUSTMENTS, ...(p.adjustments || {}) },
-      ocrData: p.ocrData || null,
-      cornersDetected: Boolean(p.corners),
-      dirty: false
-    }));
+    this.pages = bundle.pages.map((p) => {
+      const safeCorners = Array.isArray(p.corners) && p.corners.length === 4 ? cloneCorners(p.corners) : getDefaultCorners(0);
+      const safeRotation = p.rotation || 0;
+      return {
+        id: p.id,
+        originalBlob: p.originalBlob,
+        processedBlob: p.processedBlob || p.originalBlob,
+        thumbnailBlob: p.thumbnailBlob || p.processedBlob || p.originalBlob,
+        width: p.width || 0,
+        height: p.height || 0,
+        corners: cloneCorners(safeCorners),
+        rotation: safeRotation,
+        _geomCorners: cloneCorners(safeCorners),
+        _geomRotation: safeRotation,
+        filter: p.filter || 'optimized',
+        adjustments: { ...DEFAULT_ADJUSTMENTS, ...(p.adjustments || {}) },
+        ocrData: p.ocrData || null,
+        cornersDetected: Boolean(p.corners),
+        dirty: false
+      };
+    });
     this.activeIndex = 0;
   }
 
@@ -102,8 +142,10 @@ export class ScanSession {
       thumbnailBlob: captured.thumbnailBlob || captured.blob,
       width: captured.width,
       height: captured.height,
-      corners,
+      corners: cloneCorners(corners),
       rotation: 0,
+      _geomCorners: cloneCorners(corners),
+      _geomRotation: 0,
       filter: 'optimized',
       adjustments: { ...DEFAULT_ADJUSTMENTS },
       ocrData: null,
@@ -129,6 +171,8 @@ export class ScanSession {
     const page = this.pages[index];
     if (!page) return null;
 
+    const geomChanged = hasGeometryChanged(page._geomCorners, page.corners, page._geomRotation, page.rotation);
+
     const result = await enhanceDocumentPage(page.originalBlob, {
       corners: page.corners,
       rotation: page.rotation,
@@ -136,10 +180,22 @@ export class ScanSession {
       adjustments: page.adjustments
     });
 
+    const sizeChanged =
+      Boolean(page.ocrData) &&
+      page.ocrData.imageWidth > 0 &&
+      page.ocrData.imageHeight > 0 &&
+      (result.width !== page.ocrData.imageWidth || result.height !== page.ocrData.imageHeight);
+
+    if (page.ocrData && (geomChanged || sizeChanged)) {
+      clearStaleOcrLayout(page);
+    }
+
     page.processedBlob = result.processedBlob;
     page.thumbnailBlob = result.thumbnailBlob;
     page.width = result.width;
     page.height = result.height;
+    page._geomCorners = cloneCorners(page.corners);
+    page._geomRotation = page.rotation || 0;
     page.dirty = false;
     return page;
   }
@@ -199,6 +255,14 @@ export class ScanSession {
     }
 
     await this.processAllDirtyPages(onProgress);
+
+    for (const p of this.pages) {
+      if (p.ocrData && hasGeometryChanged(p._geomCorners, p.corners, p._geomRotation, p.rotation)) {
+        clearStaleOcrLayout(p);
+        p._geomCorners = cloneCorners(p.corners);
+        p._geomRotation = p.rotation || 0;
+      }
+    }
 
     const finalTitle = (title ?? this.title ?? defaultDocumentTitle()).trim() || defaultDocumentTitle();
     const finalFolderId = folderId !== undefined ? folderId : this.folderId;
@@ -267,11 +331,7 @@ export class ScanSession {
       });
     }
 
-    const ocrFullText = this.pages
-      .map((p) => p.ocrData?.editedText ?? p.ocrData?.text ?? '')
-      .filter(Boolean)
-      .join('\n\n')
-      .trim();
+    const ocrFullText = buildDocumentOcrText(this.pages);
 
     const updatedDoc = {
       ...(existingDoc || { id: this.documentId, createdAt: now }),
@@ -282,7 +342,8 @@ export class ScanSession {
       pageOrder: this.pages.map((p) => p.id),
       pageCount: this.pages.length,
       thumbnailBlob: this.pages[0].thumbnailBlob,
-      ocrFullText
+      ocrFullText,
+      ocrNormalizedText: normalizeForSearch(ocrFullText)
     };
 
     docStore.put(updatedDoc);

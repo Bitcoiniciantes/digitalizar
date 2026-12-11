@@ -1,7 +1,9 @@
 import 'fake-indexeddb/auto';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
 import { buildDocumentOcrText, normalizeTesseractResult, sanitizeBbox } from '../../src/ocr/ocrLayout.js';
-import { getLocalTesseractPaths } from '../../src/ocr/ocrEngine.js';
+import { getLocalTesseractPaths, getOcrWorkerStats, OcrRunner } from '../../src/ocr/ocrEngine.js';
+import { ScanSession } from '../../src/scanner/scanner.js';
+import { CameraService } from '../../src/camera/cameraService.js';
 import { closeDatabase, DB_NAME } from '../../src/database/db.js';
 import {
   createDocument,
@@ -142,5 +144,175 @@ describe('documentRepository — persistência OCR, edição separada e busca lo
     const found = await listDocuments({ query: 'atencao especial' });
     expect(found).toHaveLength(1);
     expect(found[0].id).toBe(doc.id);
+  });
+
+  it('ScanSession limpa ocrData.words/lines/dimensões ao rotacionar/re-recortar e recalcula ocrNormalizedText ao excluir página', async () => {
+    const img1 = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/jpeg' });
+    const img2 = new Blob([new Uint8Array([5, 6, 7, 8])], { type: 'image/jpeg' });
+
+    const doc = await createDocument({
+      title: 'Doc Editável',
+      pages: [
+        {
+          id: 'p1',
+          originalBlob: img1,
+          processedBlob: img1,
+          thumbnailBlob: img1,
+          width: 800,
+          height: 1000,
+          corners: [
+            { x: 0, y: 0 },
+            { x: 1, y: 0 },
+            { x: 1, y: 1 },
+            { x: 0, y: 1 }
+          ],
+          rotation: 0,
+          ocrData: {
+            lang: 'por',
+            text: 'Página Um Mantida',
+            editedText: 'Página Um Mantida',
+            imageWidth: 800,
+            imageHeight: 1000,
+            lines: [{ text: 'Página Um Mantida', bbox: { x0: 10, y0: 10, x1: 200, y1: 40 } }],
+            words: [{ text: 'Página', lineIndex: 0, bbox: { x0: 10, y0: 10, x1: 100, y1: 40 } }]
+          }
+        },
+        {
+          id: 'p2',
+          originalBlob: img2,
+          processedBlob: img2,
+          thumbnailBlob: img2,
+          width: 800,
+          height: 1000,
+          ocrData: {
+            lang: 'por',
+            text: 'SegredoFantasmaExcluido',
+            editedText: 'SegredoFantasmaExcluido',
+            imageWidth: 800,
+            imageHeight: 1000,
+            lines: [],
+            words: []
+          }
+        }
+      ]
+    });
+
+    expect(await listDocuments({ query: 'segredofantasmaexcluido' })).toHaveLength(1);
+
+    const session = new ScanSession();
+    await session.loadFromDocument(doc.id);
+
+    // Rotaciona página 1 e exclui página 2
+    session.pages[0].rotation = 90;
+    session.removePage(1);
+    await session.save();
+
+    // Busca fantasma não pode mais encontrar texto da página excluída
+    expect(await listDocuments({ query: 'segredofantasmaexcluido' })).toHaveLength(0);
+    expect(await listDocuments({ query: 'pagina um mantida' })).toHaveLength(1);
+
+    // Palavras/linhas/dimensões antigas da página rotacionada foram limpas, mantendo texto para busca/cópia
+    const updated = await getDocumentWithPages(doc.id);
+    expect(updated.pages).toHaveLength(1);
+    expect(updated.pages[0].ocrData.words).toEqual([]);
+    expect(updated.pages[0].ocrData.lines).toEqual([]);
+    expect(updated.pages[0].ocrData.imageWidth).toBe(0);
+    expect(updated.pages[0].ocrData.imageHeight).toBe(0);
+    expect(updated.pages[0].ocrData.editedText).toBe('Página Um Mantida');
+  });
+});
+
+describe('OcrRunner e CameraService — proteção contra vazamento de recursos em cancelamento/erro', () => {
+  it('encerra worker tardio se cancel() ocorrer durante createWorker()', async () => {
+    let resolveWorkerCreation;
+    const terminateSpy = vi.fn(async () => {});
+
+    vi.doMock('tesseract.js', () => ({
+      OEM: { LSTM_ONLY: 1 },
+      createWorker: () =>
+        new Promise((resolve) => {
+          resolveWorkerCreation = resolve;
+        })
+    }));
+
+    try {
+      const statsBefore = getOcrWorkerStats();
+      const runner = new OcrRunner();
+      const pageBlob = new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' });
+      const runPromise = runner.runSequential([{ id: 'p1', processedBlob: pageBlob, width: 100, height: 100 }]);
+
+      // Aguarda entrar em createWorker()
+      await vi.waitFor(() => {
+        expect(typeof resolveWorkerCreation).toBe('function');
+      });
+
+      // Cancela ANTES de createWorker resolver
+      await runner.cancel();
+      await expect(runPromise).rejects.toMatchObject({ code: 'OCR_CANCELLED' });
+
+      // Quando createWorker finalmente resolve depois do cancel(), terminate() deve ser chamado imediatamente
+      resolveWorkerCreation({ terminate: terminateSpy, recognize: vi.fn() });
+      await vi.waitFor(() => {
+        expect(terminateSpy).toHaveBeenCalledTimes(1);
+      });
+
+      const statsAfter = getOcrWorkerStats();
+      expect(statsAfter.live).toBe(statsBefore.live);
+    } finally {
+      vi.doUnmock('tesseract.js');
+      vi.resetModules();
+    }
+  });
+
+  it('CameraService.start() chama stop() e encerra tracks se o vídeo emitir erro em loadedmetadata', async () => {
+    const stopTrackSpy = vi.fn();
+    const origNavigator = globalThis.navigator;
+    const origDocument = globalThis.document;
+
+    const listeners = new Map();
+    const fakeVideoEl = {
+      readyState: 0,
+      videoWidth: 0,
+      videoHeight: 0,
+      srcObject: null,
+      setAttribute: vi.fn(),
+      pause: vi.fn(),
+      addEventListener: (evt, fn) => listeners.set(evt, fn),
+      removeEventListener: (evt) => listeners.delete(evt)
+    };
+
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        mediaDevices: {
+          getUserMedia: vi.fn(async () => ({
+            getTracks: () => [{ stop: stopTrackSpy }]
+          }))
+        }
+      }
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn()
+      }
+    });
+
+    try {
+      const cam = new CameraService();
+      const startPromise = cam.start(fakeVideoEl);
+      await vi.waitFor(() => {
+        expect(listeners.has('error')).toBe(true);
+      });
+      listeners.get('error')();
+
+      await expect(startPromise).rejects.toThrow(/vídeo da câmera/i);
+      expect(stopTrackSpy).toHaveBeenCalledTimes(1);
+      expect(cam.stream).toBeNull();
+    } finally {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNavigator });
+      Object.defineProperty(globalThis, 'document', { configurable: true, value: origDocument });
+    }
   });
 });

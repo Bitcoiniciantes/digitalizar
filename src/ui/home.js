@@ -10,7 +10,7 @@
  */
 
 import { ICONS } from './icons.js';
-import { copyToClipboard, escapeHtml, formatDatePtBr } from '../utils/fileUtils.js';
+import { copyToClipboard, escapeHtml, formatDatePtBr, sanitizeFolderColor } from '../utils/fileUtils.js';
 
 /**
  * Renderiza a Tela Inicial.
@@ -163,7 +163,7 @@ export function renderHomeView(props) {
     ...folders.map(
       (f) => `
         <button type="button" class="chip ${activeFolderId === f.id ? 'chip--active' : ''}" data-folder="${escapeHtml(f.id)}">
-          <span class="chip__dot" style="background:${escapeHtml(f.color || '#10B981')}"></span>
+          <span class="chip__dot" style="background:${sanitizeFolderColor(f.color)}"></span>
           <span>${escapeHtml(f.name)}</span>
         </button>
       `
@@ -216,7 +216,7 @@ export function renderHomeView(props) {
                 <div class="doc-card__meta">
                   ${
                     folder
-                      ? `<span class="badge"><span class="chip__dot" style="background:${escapeHtml(folder.color || '#10B981')}"></span>${escapeHtml(folder.name)}</span>`
+                      ? `<span class="badge"><span class="chip__dot" style="background:${sanitizeFolderColor(folder.color)}"></span>${escapeHtml(folder.name)}</span>`
                       : `<span class="badge">Sem pasta</span>`
                   }
                   ${doc.ocrFullText ? `<span class="badge badge--accent">OCR</span>` : ''}

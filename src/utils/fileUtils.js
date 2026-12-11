@@ -176,3 +176,52 @@ export function escapeHtml(value) {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 }
+
+export const DEFAULT_FOLDER_COLOR = '#10B981';
+const HEX_FOLDER_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+/**
+ * Valida cor hexadecimal de pasta (#RRGGBB) com fallback seguro (#10B981).
+ * @param {unknown} color
+ * @returns {string}
+ */
+export function sanitizeFolderColor(color) {
+  if (typeof color !== 'string') return DEFAULT_FOLDER_COLOR;
+  const trimmed = color.trim();
+  return HEX_FOLDER_COLOR_RE.test(trimmed) ? trimmed : DEFAULT_FOLDER_COLOR;
+}
+
+/**
+ * Traduz erros técnicos do navegador (QuotaExceededError e falhas de import dinâmico offline)
+ * para mensagens claras em português brasileiro.
+ * @param {unknown} error
+ * @param {string} [fallbackMessage]
+ * @returns {string}
+ */
+export function translateErrorPtBr(error, fallbackMessage = 'Ocorreu um erro inesperado.') {
+  const errName = typeof error === 'object' && error !== null ? String(error.name || '') : '';
+  const rawMsg =
+    typeof error === 'string'
+      ? error
+      : typeof error === 'object' && error !== null && typeof error.message === 'string'
+        ? error.message
+        : '';
+
+  if (
+    errName === 'QuotaExceededError' ||
+    errName === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    /QuotaExceededError|NS_ERROR_DOM_QUOTA_REACHED|exceeded the quota|quota has been exceeded/i.test(rawMsg)
+  ) {
+    return 'Armazenamento cheio no dispositivo. Exporte um backup (.zip) e exclua documentos antigos para liberar espaço.';
+  }
+
+  if (
+    /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|Unable to preload CSS/i.test(
+      rawMsg
+    )
+  ) {
+    return 'Recursos offline ausentes: vá em Configurações → Preparar uso offline';
+  }
+
+  return rawMsg.trim() || fallbackMessage;
+}

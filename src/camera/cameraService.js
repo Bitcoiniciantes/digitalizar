@@ -89,29 +89,46 @@ export class CameraService {
 
     this.stream = stream;
     this.videoEl = videoEl;
-    videoEl.srcObject = stream;
 
-    await new Promise((resolve, reject) => {
-      const onLoaded = () => {
-        cleanup();
-        resolve();
-      };
-      const onError = () => {
-        cleanup();
-        reject(new Error('Erro ao iniciar o vídeo da câmera.'));
-      };
-      const cleanup = () => {
-        videoEl.removeEventListener('loadedmetadata', onLoaded);
-        videoEl.removeEventListener('error', onError);
-      };
+    try {
+      videoEl.srcObject = stream;
 
-      if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
-        resolve();
-        return;
-      }
-      videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
-      videoEl.addEventListener('error', onError, { once: true });
-    });
+      await new Promise((resolve, reject) => {
+        if (videoEl.readyState >= 1 && videoEl.videoWidth > 0) {
+          resolve();
+          return;
+        }
+
+        let timeoutId = null;
+        const cleanup = () => {
+          if (timeoutId) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+          }
+          videoEl.removeEventListener('loadedmetadata', onLoaded);
+          videoEl.removeEventListener('error', onError);
+        };
+        const onLoaded = () => {
+          cleanup();
+          resolve();
+        };
+        const onError = () => {
+          cleanup();
+          reject(new Error('Erro ao iniciar o vídeo da câmera.'));
+        };
+
+        timeoutId = setTimeout(() => {
+          cleanup();
+          reject(new Error('Tempo esgotado ao iniciar o vídeo da câmera. Use "Câmera nativa" ou "Galeria".'));
+        }, 8000);
+
+        videoEl.addEventListener('loadedmetadata', onLoaded, { once: true });
+        videoEl.addEventListener('error', onError, { once: true });
+      });
+    } catch (error) {
+      this.stop();
+      throw error;
+    }
 
     try {
       await videoEl.play();

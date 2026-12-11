@@ -13,7 +13,6 @@ import { processNativeCaptureFile } from '../camera/nativeCaptureService.js';
 import { processGalleryFiles } from '../camera/galleryService.js';
 import { detectCornersLivePreview } from '../scanner/documentDetector.js';
 import { loadOpenCV } from '../scanner/opencvLoader.js';
-import { escapeHtml } from '../utils/fileUtils.js';
 import { releaseCanvas } from '../utils/imageUtils.js';
 
 const LIVE_DETECT_INTERVAL_MS = 300; // ~3.3 FPS (seguro para Safari iOS)
@@ -47,6 +46,7 @@ export function renderCameraView({
   let isBusy = false;
   let cameraReady = false;
   let cameraError = '';
+  let disposed = false;
 
   const scratchCanvas = document.createElement('canvas');
 
@@ -217,20 +217,26 @@ export function renderCameraView({
 
   async function startLiveLoop() {
     stopLiveLoop();
-    if (!liveEnabled || !cameraReady) return;
+    if (disposed || !liveEnabled || !cameraReady) return;
 
     cameraHint.textContent = 'Carregando detector de bordas...';
     try {
       await loadOpenCV();
     } catch {
-      cameraHint.textContent = 'Detector ao vivo indisponível';
+      if (!disposed) {
+        cameraHint.textContent = 'Detector ao vivo indisponível';
+      }
       return;
     }
 
-    if (!liveEnabled || !cameraReady) return;
+    if (disposed || !liveEnabled || !cameraReady) return;
     cameraHint.textContent = 'Bordas ao vivo (3 FPS)';
 
     liveTimer = setInterval(() => {
+      if (disposed) {
+        stopLiveLoop();
+        return;
+      }
       if (isDetectingFrame || isBusy || !camera.isActive()) return;
       isDetectingFrame = true;
       try {
@@ -248,6 +254,7 @@ export function renderCameraView({
   }
 
   async function initCamera() {
+    if (disposed) return;
     fallbackEl.style.display = 'flex';
     fallbackTitleEl.textContent = 'Abrindo câmera traseira...';
     fallbackTextEl.textContent = 'Aguardando permissão. Você também pode usar a câmera nativa ou galeria.';
@@ -256,6 +263,7 @@ export function renderCameraView({
     try {
       await camera.start(videoEl, {
         onInterrupted: () => {
+          if (disposed) return;
           cameraReady = false;
           stopLiveLoop();
           shutterBtn.disabled = true;
@@ -264,6 +272,10 @@ export function renderCameraView({
           fallbackTextEl.textContent = 'Toque em "Câmera nativa" ou volte e reabra para continuar.';
         }
       });
+      if (disposed) {
+        camera.stop();
+        return;
+      }
       cameraReady = true;
       cameraError = '';
       fallbackEl.style.display = 'none';
@@ -273,20 +285,30 @@ export function renderCameraView({
         startLiveLoop();
       }
     } catch (error) {
+      if (disposed) {
+        camera.stop();
+        return;
+      }
       cameraReady = false;
       cameraError = error?.message || 'Câmera indisponível.';
       fallbackEl.style.display = 'flex';
       fallbackTitleEl.textContent = 'Câmera ao vivo indisponível';
-      fallbackTextEl.textContent = escapeHtml(cameraError);
+      fallbackTextEl.textContent = cameraError;
       shutterBtn.disabled = true;
       cameraHint.textContent = 'Use Câmera nativa ou Galeria';
     }
   }
 
   async function handleCapturedImage(captured, { openEditorAfter = true } = {}) {
+    if (disposed) return;
     setBusy(true, 'Carregando OpenCV e detectando 4 cantos...');
     try {
-      await session.addPage(captured, { autoProcess: false });
+      const addedPage = await session.addPage(captured, { autoProcess: false });
+      if (disposed) {
+        const idx = session.pages.indexOf(addedPage);
+        if (idx !== -1) session.removePage(idx);
+        return;
+      }
       updateSessionBadge();
       if (openEditorAfter) {
         onGoToEditor('crop');
@@ -294,9 +316,13 @@ export function renderCameraView({
         onToast(`Página ${session.pageCount} adicionada à sessão.`);
       }
     } catch (error) {
-      onToast(error?.message || 'Erro ao processar a foto capturada.');
+      if (!disposed) {
+        onToast(error?.message || 'Erro ao processar a foto capturada.');
+      }
     } finally {
-      setBusy(false);
+      if (!disposed) {
+        setBusy(false);
+      }
     }
   }
 
@@ -310,6 +336,7 @@ export function renderCameraView({
       liveToggleBtn.classList.toggle('chip--active', liveEnabled);
       liveToggleBtn.setAttribute('aria-pressed', String(liveEnabled));
       await onToggleLiveDetection(liveEnabled);
+      if (disposed) return;
       if (liveEnabled) {
         await startLiveLoop();
       } else {
@@ -345,10 +372,13 @@ export function renderCameraView({
       setBusy(true, 'Capturando frame...');
       try {
         const frame = await camera.captureFrame();
+        if (disposed) return;
         await handleCapturedImage(frame, { openEditorAfter: true });
       } catch (error) {
-        setBusy(false);
-        onToast(error?.message || 'Erro ao capturar foto.');
+        if (!disposed) {
+          setBusy(false);
+          onToast(error?.message || 'Erro ao capturar foto.');
+        }
       }
     }
   });
@@ -356,41 +386,69 @@ export function renderCameraView({
   nativeInput.addEventListener('change', async () => {
     const file = nativeInput.files?.[0];
     nativeInput.value = '';
-    if (!file) return;
+    if (!file || disposed) return;
     setBusy(true, 'Redimensionando foto (EXIF ≤ 2200px)...');
     try {
       const normalized = await processNativeCaptureFile(file);
+      if (disposed) return;
       if (normalized) {
         await handleCapturedImage(normalized, { openEditorAfter: true });
       }
     } catch (error) {
-      setBusy(false);
-      onToast(error?.message || 'Erro ao importar da câmera nativa.');
+      if (!disposed) {
+        setBusy(false);
+        onToast(error?.message || 'Erro ao importar da câmera nativa.');
+      }
     }
   });
 
   galleryInput.addEventListener('change', async () => {
     const files = Array.from(galleryInput.files || []);
     galleryInput.value = '';
-    if (files.length === 0) return;
+    if (files.length === 0 || disposed) return;
 
     setBusy(true, `Importando ${files.length} ${files.length === 1 ? 'imagem' : 'imagens'}...`);
+    const addedPages = [];
     try {
       const normalizedList = await processGalleryFiles(files, ({ current, total }) => {
-        busyTextEl.textContent = `Otimizando imagem ${current} de ${total}...`;
+        if (!disposed) {
+          busyTextEl.textContent = `Otimizando imagem ${current} de ${total}...`;
+        }
       });
+      if (disposed) return;
 
       for (let i = 0; i < normalizedList.length; i++) {
+        if (disposed) break;
         busyTextEl.textContent = `Detectando bordas (${i + 1}/${normalizedList.length})...`;
-        await session.addPage(normalizedList[i], { autoProcess: false });
+        const added = await session.addPage(normalizedList[i], { autoProcess: false });
+        addedPages.push(added);
       }
+
+      if (disposed) {
+        for (const p of addedPages) {
+          const idx = session.pages.indexOf(p);
+          if (idx !== -1) session.removePage(idx);
+        }
+        return;
+      }
+
       updateSessionBadge();
+      if (normalizedList.skippedCount > 0) {
+        const n = normalizedList.skippedCount;
+        onToast(
+          n === 1
+            ? '1 foto corrompida ou incompatível foi ignorada.'
+            : `${n} fotos corrompidas ou incompatíveis foram ignoradas.`
+        );
+      }
       if (session.pageCount > 0) {
         onGoToEditor('crop');
       }
     } catch (error) {
-      setBusy(false);
-      onToast(error?.message || 'Erro ao importar imagens da galeria.');
+      if (!disposed) {
+        setBusy(false);
+        onToast(error?.message || 'Erro ao importar imagens da galeria.');
+      }
     }
   });
 
@@ -403,6 +461,7 @@ export function renderCameraView({
       initCamera();
     },
     cleanup() {
+      disposed = true;
       stopLiveLoop();
       camera.stop();
       releaseCanvas(scratchCanvas);

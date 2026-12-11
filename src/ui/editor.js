@@ -9,7 +9,12 @@
 
 import { ICONS } from './icons.js';
 import { CropLoupeController } from '../scanner/cropLoupe.js';
-import { detectDocumentCorners, getDefaultCorners } from '../scanner/documentDetector.js';
+import {
+  denormalizeCorners,
+  detectDocumentCorners,
+  getDefaultCorners,
+  isValidDocumentQuad
+} from '../scanner/documentDetector.js';
 import { DEFAULT_ADJUSTMENTS, FILTER_LIST } from '../scanner/imageEnhancer.js';
 import { escapeHtml } from '../utils/fileUtils.js';
 
@@ -84,6 +89,16 @@ export function renderEditorView({
     }
   }
 
+  function confirmDiscardSession() {
+    const count = session.pageCount;
+    if (count > 0 && typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (!window.confirm(`Descartar ${count} página(s)?`)) {
+        return;
+      }
+    }
+    onCancel();
+  }
+
   // ========================================================================
   // MODO 1: RECORTE DOS 4 CANTOS + LUPA FLUTUANTE
   // ========================================================================
@@ -152,12 +167,22 @@ export function renderEditorView({
     busyTextEl = workspace.querySelector('[data-el="busy-text"]');
     const cropCanvas = workspace.querySelector('[data-testid="crop-canvas"]');
 
+    const checkInitW = page.width || 1000;
+    const checkInitH = page.height || 1000;
+    let lastValidCorners = (
+      Array.isArray(page.corners) &&
+      page.corners.length === 4 &&
+      isValidDocumentQuad(denormalizeCorners(page.corners, checkInitW, checkInitH), checkInitW, checkInitH)
+        ? page.corners
+        : getDefaultCorners(0.06)
+    ).map((c) => ({ ...c }));
+
     header.addEventListener('click', (e) => {
       if (e.target.closest('[data-action="back"]')) {
         if (!page.dirty) {
           onChangeMode('enhance');
         } else {
-          onCancel();
+          confirmDiscardSession();
         }
       }
     });
@@ -174,6 +199,7 @@ export function renderEditorView({
           page.corners = res.corners;
           page.cornersDetected = res.detected;
           page.dirty = true;
+          lastValidCorners = page.corners.map((c) => ({ ...c }));
           loupeController?.setCorners(page.corners);
           onToast(res.detected ? 'Cantos detectados automaticamente.' : 'Ajuste os 4 cantos manualmente.');
         } catch (err) {
@@ -184,6 +210,7 @@ export function renderEditorView({
       } else if (action === 'full-frame') {
         page.corners = getDefaultCorners(0);
         page.dirty = true;
+        lastValidCorners = page.corners.map((c) => ({ ...c }));
         loupeController?.setCorners(page.corners);
       } else if (action === 'rot-left') {
         page.rotation = (page.rotation + 270) % 360;
@@ -204,14 +231,28 @@ export function renderEditorView({
       if (action === 'add-page') {
         onAddMorePages();
       } else if (action === 'apply-crop') {
+        const candidateCorners = loupeController ? loupeController.getCorners() : page.corners;
+        const checkW = loupeController?.decoded?.width || page.width || 1000;
+        const checkH = loupeController?.decoded?.height || page.height || 1000;
+        const candidatePx = denormalizeCorners(candidateCorners, checkW, checkH);
+
+        if (!isValidDocumentQuad(candidatePx, checkW, checkH)) {
+          page.corners = lastValidCorners.map((c) => ({ ...c }));
+          loupeController?.setCorners(page.corners);
+          onToast('Área de recorte inválida (cantos cruzados ou área mínima insuficiente). Cantos anteriores restaurados.');
+          return;
+        }
+
+        const fallbackCorners = lastValidCorners.map((c) => ({ ...c }));
         setBusy(true, 'Corrigindo perspectiva e otimizando...');
         try {
-          if (loupeController) {
-            page.corners = loupeController.getCorners();
-          }
+          page.corners = candidateCorners;
           await session.processPage(session.activeIndex);
+          lastValidCorners = page.corners.map((c) => ({ ...c }));
           onChangeMode('enhance');
         } catch (err) {
+          page.corners = fallbackCorners;
+          loupeController?.setCorners(page.corners);
           setBusy(false);
           onToast(err?.message || 'Erro ao aplicar correção de perspectiva.');
         }
@@ -455,7 +496,7 @@ export function renderEditorView({
     const action = btn.dataset.action;
 
     if (action === 'cancel') {
-      onCancel();
+      confirmDiscardSession();
     } else if (action === 'recrop') {
       onChangeMode('crop');
     } else if (action === 'toggle-sliders') {

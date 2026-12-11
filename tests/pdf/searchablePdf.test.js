@@ -323,4 +323,30 @@ describe('searchablePdf — validação obrigatória via pdfjs-dist (Trava D5 + 
     expect(tc1.items.length).toBe(0);
     await loadingTask2.destroy();
   });
+
+  it('retorna totalWordsEmbedded === 0 e searchablePagesCount === 0 sem camada vazia quando nenhuma palavra é codificável', async () => {
+    const png1 = createSolidPng(800, 1000);
+    const res = await buildPdfBytes(
+      {
+        document: { title: 'Sem Palavras Codificáveis' },
+        pages: [
+          {
+            processedBlob: png1,
+            width: 800,
+            height: 1000,
+            ocrData: {
+              imageWidth: 800,
+              imageHeight: 1000,
+              words: [{ text: '   ', lineIndex: 0, bbox: { x0: 10, y0: 10, x1: 50, y1: 30 } }]
+            }
+          }
+        ]
+      },
+      { mode: 'searchable', fontBytes: ROBOTO_BYTES }
+    );
+
+    expect(res.pageCount).toBe(1);
+    expect(res.totalWordsEmbedded).toBe(0);
+    expect(res.searchablePagesCount).toBe(0);
+  });
 });

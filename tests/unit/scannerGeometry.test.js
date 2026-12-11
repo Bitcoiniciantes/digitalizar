@@ -1,13 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computeBoundedSize, MAX_SCAN_DIMENSION, readJpegExifOrientation } from '../../src/utils/imageUtils.js';
 import {
   denormalizeCorners,
+  getDefaultCorners,
   isValidDocumentQuad,
   normalizeCorners,
   orderCorners,
   quadArea
 } from '../../src/scanner/documentDetector.js';
-import { computeWarpDimensions } from '../../src/scanner/perspective.js';
+import { computeWarpDimensions, warpAndRotateMat } from '../../src/scanner/perspective.js';
 import { createMatScope, getMatMemoryStats, resetMatMemoryStats } from '../../src/scanner/opencvLoader.js';
 
 /**
@@ -77,7 +78,7 @@ describe('scanner geometry — ordenação de cantos, validação e dimensões w
     expect(isValidDocumentQuad(ordered, 600, 900)).toBe(true);
   });
 
-  it('rejeita quadriláteros minúsculos ou côncavos', () => {
+  it('rejeita quadriláteros minúsculos, côncavos ou com cruzamento (gravata-borboleta) e aceita tela cheia', () => {
     const tiny = [
       { x: 10, y: 10 },
       { x: 30, y: 10 },
@@ -85,6 +86,46 @@ describe('scanner geometry — ordenação de cantos, validação e dimensões w
       { x: 10, y: 30 }
     ];
     expect(isValidDocumentQuad(tiny, 600, 900)).toBe(false);
+
+    const crossed = [
+      { x: 500, y: 100 },
+      { x: 100, y: 100 },
+      { x: 500, y: 800 },
+      { x: 100, y: 800 }
+    ];
+    expect(isValidDocumentQuad(crossed, 600, 900)).toBe(false);
+
+    const concave = [
+      { x: 50, y: 50 },
+      { x: 550, y: 50 },
+      { x: 280, y: 220 },
+      { x: 50, y: 850 }
+    ];
+    expect(isValidDocumentQuad(concave, 600, 900)).toBe(false);
+
+    // Tela cheia (getDefaultCorners(0)) deve ser válida para warp manual
+    const fullPx = denormalizeCorners(getDefaultCorners(0), 600, 900);
+    expect(isValidDocumentQuad(fullPx, 600, 900)).toBe(true);
+
+    // warpAndRotateMat barra cantos cruzados em PT-BR antes de chamar warpPerspective
+    const warpSpy = vi.fn();
+    const fakeCv = { warpPerspective: warpSpy };
+    const scope = createMatScope();
+    expect(() =>
+      warpAndRotateMat(
+        fakeCv,
+        { cols: 600, rows: 900 },
+        [
+          { x: 0.9, y: 0.1 },
+          { x: 0.1, y: 0.1 },
+          { x: 0.9, y: 0.9 },
+          { x: 0.1, y: 0.9 }
+        ],
+        0,
+        scope
+      )
+    ).toThrow(/recorte inválida/i);
+    expect(warpSpy).not.toHaveBeenCalled();
   });
 
   it('normaliza/desnormaliza cantos e calcula dimensões warp limitadas a 2200px', () => {

@@ -8,11 +8,38 @@
  */
 
 import { openDatabase, reqToPromise, STORES, txDone } from './db.js';
-import { assertBinaryBlob, createDocument, listDocuments, listFolders } from './documentRepository.js';
-import { createId } from '../utils/fileUtils.js';
+import { assertBinaryBlob, listDocuments, listFolders } from './documentRepository.js';
+import { createId, normalizeForSearch, sanitizeFolderColor, translateErrorPtBr } from '../utils/fileUtils.js';
+import { buildDocumentOcrText } from '../ocr/ocrLayout.js';
 
 export const BACKUP_SCHEMA_VERSION = 1;
+export const MAX_BACKUP_ZIP_BYTES = 512 * 1024 * 1024; // 512 MB comprimido
+export const MAX_BACKUP_UNZIPPED_BYTES = 700 * 1024 * 1024; // 700 MB descomprimido
+export const MAX_BACKUP_ENTRIES = 5000;
+export const MAX_METADATA_JSON_BYTES = 25 * 1024 * 1024; // 25 MB metadata.json
 const SAFE_SETTINGS_KEYS = ['ocrLanguage', 'liveEdgeDetectionEnabled'];
+
+function isPlainObject(val) {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function isSafeArchivePath(p) {
+  if (typeof p !== 'string') return false;
+  const trimmed = p.trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || trimmed.includes('..') || trimmed.includes('\0')) {
+    return false;
+  }
+  return true;
+}
+
+async function loadFflate() {
+  try {
+    return await import('fflate');
+  } catch (err) {
+    throw new Error(translateErrorPtBr(err, 'Não foi possível carregar o módulo de backup local.'));
+  }
+}
 
 function mimeToExt(mime) {
   if (!mime) return 'jpg';
@@ -70,9 +97,9 @@ function zipAsync(fflate, entries) {
  * @param {Uint8Array} bytes
  * @returns {Promise<Record<string, Uint8Array>>}
  */
-function unzipAsync(fflate, bytes) {
+function unzipAsync(fflate, bytes, opts = {}) {
   return new Promise((resolve, reject) => {
-    fflate.unzip(bytes, (err, unzipped) => {
+    fflate.unzip(bytes, opts, (err, unzipped) => {
       if (err) reject(err);
       else resolve(unzipped);
     });
@@ -102,7 +129,7 @@ export async function exportLocalBackupZip({ onProgress } = {}) {
   ]);
 
   report(15, 'Carregando compactador local (.zip)...');
-  const fflate = await import('fflate');
+  const fflate = await loadFflate();
 
   /** @type {Record<string, any>} */
   const zipEntries = {};
@@ -175,7 +202,7 @@ export async function exportLocalBackupZip({ onProgress } = {}) {
   const foldersMeta = folders.map((f) => ({
     id: f.id,
     name: f.name,
-    color: f.color || '#10B981',
+    color: sanitizeFolderColor(f.color),
     createdAt: f.createdAt || Date.now()
   }));
 
@@ -223,13 +250,30 @@ export async function exportLocalBackupZip({ onProgress } = {}) {
  * @param {any} fflate
  */
 function validateBackupArchive(unzipped, fflate) {
-  if (!unzipped || typeof unzipped !== 'object') {
+  if (!isPlainObject(unzipped)) {
     throw new Error('Arquivo .zip inválido ou corrompido.');
+  }
+
+  const entryKeys = Object.keys(unzipped);
+  if (entryKeys.length > MAX_BACKUP_ENTRIES) {
+    throw new Error(`O arquivo de backup excede o limite de entradas permitidas (${MAX_BACKUP_ENTRIES}).`);
+  }
+
+  let totalUnzippedBytes = 0;
+  for (const key of entryKeys) {
+    const data = unzipped[key];
+    totalUnzippedBytes += data?.byteLength || 0;
+    if (totalUnzippedBytes > MAX_BACKUP_UNZIPPED_BYTES) {
+      throw new Error('O conteúdo do backup excede o limite máximo de tamanho permitido.');
+    }
   }
 
   const metaEntry = unzipped['metadata.json'];
   if (!metaEntry || metaEntry.byteLength === 0) {
     throw new Error('Este arquivo .zip não é um backup válido do Digitalizar (metadata.json ausente).');
+  }
+  if (metaEntry.byteLength > MAX_METADATA_JSON_BYTES) {
+    throw new Error('O arquivo metadata.json do backup excede o limite de segurança.');
   }
 
   let metadata;
@@ -239,19 +283,72 @@ function validateBackupArchive(unzipped, fflate) {
     throw new Error('O arquivo metadata.json dentro do backup está corrompido.');
   }
 
-  if (metadata.schemaVersion !== BACKUP_SCHEMA_VERSION || !Array.isArray(metadata.documents) || !Array.isArray(metadata.pages)) {
+  if (
+    !isPlainObject(metadata) ||
+    metadata.schemaVersion !== BACKUP_SCHEMA_VERSION ||
+    !Array.isArray(metadata.documents) ||
+    !Array.isArray(metadata.pages) ||
+    (metadata.folders !== undefined && !Array.isArray(metadata.folders))
+  ) {
     throw new Error('Versão ou estrutura do arquivo de backup não suportada.');
   }
 
-  // Confirma que todas as imagens binárias referenciadas existem e não estão vazias
+  const foldersList = metadata.folders || [];
+  if (
+    metadata.documents.length > MAX_BACKUP_ENTRIES ||
+    metadata.pages.length > MAX_BACKUP_ENTRIES ||
+    foldersList.length > MAX_BACKUP_ENTRIES
+  ) {
+    throw new Error('Quantidade de itens no backup excede o limite permitido.');
+  }
+
+  for (const folder of foldersList) {
+    if (
+      !isPlainObject(folder) ||
+      (folder.id !== undefined && typeof folder.id !== 'string') ||
+      typeof folder.name !== 'string' ||
+      (folder.color !== undefined && folder.color !== null && typeof folder.color !== 'string')
+    ) {
+      throw new Error('Estrutura de pastas inválida no metadata.json do backup.');
+    }
+  }
+
+  for (const doc of metadata.documents) {
+    if (
+      !isPlainObject(doc) ||
+      (doc.id !== undefined && (typeof doc.id !== 'string' || !doc.id.trim())) ||
+      (doc.title !== undefined && typeof doc.title !== 'string') ||
+      (doc.folderId !== undefined && doc.folderId !== null && typeof doc.folderId !== 'string') ||
+      (doc.pageOrder !== undefined &&
+        (!Array.isArray(doc.pageOrder) || !doc.pageOrder.every((pid) => typeof pid === 'string'))) ||
+      (doc.ocrFullText !== undefined && typeof doc.ocrFullText !== 'string')
+    ) {
+      throw new Error('Estrutura de documentos inválida no metadata.json do backup.');
+    }
+  }
+
+  // Confirma tipos de cada página e que todas as imagens binárias referenciadas existem e não estão vazias
   for (const page of metadata.pages) {
+    if (
+      !isPlainObject(page) ||
+      (page.id !== undefined && (typeof page.id !== 'string' || !page.id.trim())) ||
+      typeof page.documentId !== 'string' ||
+      !page.documentId.trim() ||
+      (page.ocrData !== undefined && page.ocrData !== null && !isPlainObject(page.ocrData))
+    ) {
+      throw new Error('Estrutura de páginas inválida no metadata.json do backup.');
+    }
+
     for (const field of ['originalPath', 'processedPath', 'thumbnailPath']) {
       const refPath = page[field];
-      if (!refPath) {
+      if (refPath === undefined || refPath === null || refPath === '') {
         if (field === 'originalPath') {
           throw new Error(`Página ${page.id || '?'} no backup está sem referência de imagem original.`);
         }
         continue;
+      }
+      if (!isSafeArchivePath(refPath)) {
+        throw new Error(`Caminho de imagem inválido no backup: ${String(refPath)}`);
       }
       const entry = unzipped[refPath];
       if (!entry || entry.byteLength === 0) {
@@ -264,7 +361,8 @@ function validateBackupArchive(unzipped, fflate) {
 }
 
 /**
- * Restaura um backup `.zip` com validação prévia de integridade e mesclagem segura sem colisão de IDs.
+ * Restaura um backup `.zip` com validação prévia de integridade, limites de segurança
+ * e gravação atômica em transação única no IndexedDB (rollback integral em caso de erro).
  *
  * @param {Blob|Uint8Array|ArrayBuffer} zipInput
  * @param {{ onProgress?: (info: { percent: number, message: string }) => void }} [options]
@@ -278,10 +376,19 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
   report(10, 'Lendo arquivo de backup (.zip)...');
   let zipBytes;
   if (zipInput instanceof Uint8Array) {
+    if (zipInput.byteLength > MAX_BACKUP_ZIP_BYTES) {
+      throw new Error('O arquivo de backup excede o limite máximo permitido (512 MB).');
+    }
     zipBytes = zipInput;
   } else if (zipInput instanceof ArrayBuffer) {
+    if (zipInput.byteLength > MAX_BACKUP_ZIP_BYTES) {
+      throw new Error('O arquivo de backup excede o limite máximo permitido (512 MB).');
+    }
     zipBytes = new Uint8Array(zipInput);
   } else if (zipInput instanceof Blob) {
+    if (zipInput.size > MAX_BACKUP_ZIP_BYTES) {
+      throw new Error('O arquivo de backup excede o limite máximo permitido (512 MB).');
+    }
     zipBytes = new Uint8Array(await zipInput.arrayBuffer());
   } else {
     throw new TypeError('Arquivo de backup inválido.');
@@ -291,60 +398,80 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
     throw new Error('Arquivo muito pequeno para ser um .zip válido.');
   }
 
-  const fflate = await import('fflate');
+  const fflate = await loadFflate();
   report(25, 'Verificando integridade do backup...');
 
+  let seenEntries = 0;
+  let seenUnzippedBytes = 0;
   let unzipped;
   try {
-    unzipped = await unzipAsync(fflate, zipBytes);
-  } catch {
+    unzipped = await unzipAsync(fflate, zipBytes, {
+      filter(file) {
+        seenEntries += 1;
+        if (seenEntries > MAX_BACKUP_ENTRIES) {
+          throw new Error('BACKUP_LIMIT_ENTRIES');
+        }
+        seenUnzippedBytes += Number(file?.originalSize) || 0;
+        if (seenUnzippedBytes > MAX_BACKUP_UNZIPPED_BYTES) {
+          throw new Error('BACKUP_LIMIT_SIZE');
+        }
+        return true;
+      }
+    });
+  } catch (err) {
+    if (err?.message === 'BACKUP_LIMIT_ENTRIES') {
+      throw new Error(`O arquivo de backup excede o limite de entradas permitidas (${MAX_BACKUP_ENTRIES}).`);
+    }
+    if (err?.message === 'BACKUP_LIMIT_SIZE') {
+      throw new Error('O conteúdo descomprimido do backup excede o limite máximo permitido.');
+    }
     throw new Error('Não foi possível abrir o arquivo .zip. Verifique se o arquivo não está corrompido.');
   }
 
-  // Validação completa ANTES de tocar no IndexedDB
+  // Validação completa de schema e integridade ANTES de tocar no IndexedDB
   const metadata = validateBackupArchive(unzipped, fflate);
 
   report(40, 'Preparando mesclagem segura com seus documentos atuais...');
-  const [existingFolders, existingDocs] = await Promise.all([listFolders(), listDocuments()]);
+  const db = await openDatabase();
+  const readTx = db.transaction([STORES.FOLDERS, STORES.DOCUMENTS, STORES.PAGES], 'readonly');
+  const [existingFolders, existingDocs, existingPageKeys] = await Promise.all([
+    reqToPromise(readTx.objectStore(STORES.FOLDERS).getAll()),
+    reqToPromise(readTx.objectStore(STORES.DOCUMENTS).getAll()),
+    reqToPromise(readTx.objectStore(STORES.PAGES).getAllKeys())
+  ]);
 
   const existingFolderById = new Map(existingFolders.map((f) => [f.id, f]));
-  const existingFolderByName = new Map(existingFolders.map((f) => [f.name.trim().toLowerCase(), f]));
-  const existingDocIds = new Set(existingDocs.map((d) => d.id));
+  const existingFolderByName = new Map(existingFolders.map((f) => [String(f.name || '').trim().toLowerCase(), f]));
+  const usedDocIds = new Set(existingDocs.map((d) => d.id));
+  const usedPageIds = new Set(existingPageKeys);
 
-  // 1. Mescla pastas sem colisão (reutiliza pasta existente de mesmo nome, ou cria novo ID se conflitar)
+  // 1. Prepara pastas em memória sem colisão
   const folderIdMap = new Map();
-  let restoredFolders = 0;
+  const foldersToWrite = [];
 
-  if (Array.isArray(metadata.folders) && metadata.folders.length > 0) {
-    const db = await openDatabase();
-    const tx = db.transaction(STORES.FOLDERS, 'readwrite');
-    const folderStore = tx.objectStore(STORES.FOLDERS);
-
+  if (Array.isArray(metadata.folders)) {
     for (const f of metadata.folders) {
       const cleanName = String(f.name || '').trim();
       if (!cleanName) continue;
 
       const byName = existingFolderByName.get(cleanName.toLowerCase());
       if (byName) {
-        folderIdMap.set(f.id, byName.id);
+        if (f.id) folderIdMap.set(f.id, byName.id);
         continue;
       }
 
-      const targetId = existingFolderById.has(f.id) ? createId('folder') : f.id || createId('folder');
+      const targetId = f.id && !existingFolderById.has(f.id) ? f.id : createId('folder');
       const newFolder = {
         id: targetId,
         name: cleanName,
-        color: f.color || '#10B981',
-        createdAt: f.createdAt || Date.now()
+        color: sanitizeFolderColor(f.color),
+        createdAt: Number.isFinite(Number(f.createdAt)) && Number(f.createdAt) > 0 ? Number(f.createdAt) : Date.now()
       };
-      folderStore.put(newFolder);
-      folderIdMap.set(f.id, targetId);
+      foldersToWrite.push(newFolder);
+      if (f.id) folderIdMap.set(f.id, targetId);
       existingFolderById.set(targetId, newFolder);
       existingFolderByName.set(cleanName.toLowerCase(), newFolder);
-      restoredFolders += 1;
     }
-
-    await txDone(tx);
   }
 
   // Indexa páginas do backup por documentId
@@ -354,19 +481,20 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
     pagesByDocId.get(p.documentId).push(p);
   }
 
-  // 2. Restaura documentos e páginas com remapeamento de IDs quando houver colisão
-  let restoredDocuments = 0;
-  let restoredPages = 0;
+  // 2. Prepara todos os documentos e páginas em memória antes de abrir a transação readwrite
+  const docsToWrite = [];
+  const pagesToWrite = [];
   const totalDocs = metadata.documents.length;
+  const baseNow = Date.now();
 
   for (let i = 0; i < totalDocs; i++) {
     const docMeta = metadata.documents[i];
-    const pct = 50 + Math.round(((i + 1) / Math.max(1, totalDocs)) * 45);
-    report(pct, `Restaurando documento ${i + 1} de ${totalDocs}...`);
+    const pct = 50 + Math.round(((i + 1) / Math.max(1, totalDocs)) * 35);
+    report(pct, `Preparando documento ${i + 1} de ${totalDocs}...`);
 
-    const collides = existingDocIds.has(docMeta.id);
-    const targetDocId = collides ? createId('doc') : docMeta.id || createId('doc');
-    existingDocIds.add(targetDocId);
+    const collides = !docMeta.id || usedDocIds.has(docMeta.id);
+    const targetDocId = collides ? createId('doc') : docMeta.id;
+    usedDocIds.add(targetDocId);
 
     const rawDocPages = pagesByDocId.get(docMeta.id) || [];
     const byOldPageId = new Map(rawDocPages.map((p) => [p.id, p]));
@@ -380,7 +508,8 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
     }
     for (const rem of byOldPageId.values()) orderedPagesMeta.push(rem);
 
-    const reconstructedPages = orderedPagesMeta.map((pm) => {
+    const docNow = baseNow + i;
+    const docPageRecords = orderedPagesMeta.map((pm, idx) => {
       const origBytes = unzipped[pm.originalPath];
       const origBlob = new Blob([origBytes], { type: extToMime(pm.originalPath, pm.originalMime) });
 
@@ -394,38 +523,91 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
           ? new Blob([unzipped[pm.thumbnailPath]], { type: extToMime(pm.thumbnailPath, pm.thumbnailMime) })
           : procBlob;
 
+      assertBinaryBlob(origBlob, `pages[${idx}].originalBlob`, { required: true });
+      assertBinaryBlob(procBlob, `pages[${idx}].processedBlob`, { required: true });
+      assertBinaryBlob(thumbBlob, `pages[${idx}].thumbnailBlob`, { required: true });
+
+      const pageCollides = collides || !pm.id || usedPageIds.has(pm.id);
+      const targetPageId = pageCollides ? createId('page') : pm.id;
+      usedPageIds.add(targetPageId);
+
       return {
-        id: collides ? createId('page') : pm.id || createId('page'),
+        id: targetPageId,
+        documentId: targetDocId,
         originalBlob: origBlob,
         processedBlob: procBlob,
         thumbnailBlob: thumbBlob,
-        width: pm.width || 0,
-        height: pm.height || 0,
-        corners: pm.corners || null,
-        rotation: pm.rotation || 0,
-        filter: pm.filter || 'optimized',
-        adjustments: pm.adjustments || { brightness: 0, contrast: 0, sharpness: 0 },
-        ocrData: pm.ocrData || null
+        width: Number.isFinite(Number(pm.width)) ? Number(pm.width) : 0,
+        height: Number.isFinite(Number(pm.height)) ? Number(pm.height) : 0,
+        corners: Array.isArray(pm.corners) && pm.corners.length === 4 ? pm.corners : null,
+        rotation: Number.isFinite(Number(pm.rotation)) ? Number(pm.rotation) : 0,
+        filter: typeof pm.filter === 'string' && pm.filter ? pm.filter : 'optimized',
+        adjustments: isPlainObject(pm.adjustments)
+          ? {
+              brightness: Number(pm.adjustments.brightness) || 0,
+              contrast: Number(pm.adjustments.contrast) || 0,
+              sharpness: Number(pm.adjustments.sharpness) || 0
+            }
+          : { brightness: 0, contrast: 0, sharpness: 0 },
+        ocrData: isPlainObject(pm.ocrData) ? pm.ocrData : null,
+        createdAt: Number.isFinite(Number(pm.createdAt)) && Number(pm.createdAt) > 0 ? Number(pm.createdAt) : docNow,
+        updatedAt: Number.isFinite(Number(pm.updatedAt)) && Number(pm.updatedAt) > 0 ? Number(pm.updatedAt) : docNow
       };
     });
 
+    const ocrFullText = buildDocumentOcrText(docPageRecords) || (typeof docMeta.ocrFullText === 'string' ? docMeta.ocrFullText.trim() : '');
     const mappedFolderId = docMeta.folderId ? folderIdMap.get(docMeta.folderId) ?? null : null;
+    const cleanTitle = String(docMeta.title || 'Documento restaurado').trim() || 'Documento restaurado';
 
-    await createDocument({
+    const docRecord = {
       id: targetDocId,
-      title: docMeta.title || 'Documento restaurado',
+      title: cleanTitle,
       folderId: mappedFolderId,
-      pages: reconstructedPages
-    });
+      createdAt: Number.isFinite(Number(docMeta.createdAt)) && Number(docMeta.createdAt) > 0 ? Number(docMeta.createdAt) : docNow,
+      updatedAt: Number.isFinite(Number(docMeta.updatedAt)) && Number(docMeta.updatedAt) > 0 ? Number(docMeta.updatedAt) : docNow,
+      pageOrder: docPageRecords.map((p) => p.id),
+      pageCount: docPageRecords.length,
+      thumbnailBlob: docPageRecords[0]?.thumbnailBlob || null,
+      ocrFullText,
+      ocrNormalizedText: normalizeForSearch(ocrFullText)
+    };
 
-    restoredDocuments += 1;
-    restoredPages += reconstructedPages.length;
+    docsToWrite.push(docRecord);
+    pagesToWrite.push(...docPageRecords);
   }
+
+  // 3. Gravação ATÔMICA em transação única (rollback integral automático se qualquer escrita falhar)
+  report(90, 'Gravando backup no armazenamento local...');
+  const writeTx = db.transaction([STORES.FOLDERS, STORES.DOCUMENTS, STORES.PAGES], 'readwrite');
+  const folderStore = writeTx.objectStore(STORES.FOLDERS);
+  const docStore = writeTx.objectStore(STORES.DOCUMENTS);
+  const pageStore = writeTx.objectStore(STORES.PAGES);
+
+  try {
+    for (const folder of foldersToWrite) {
+      folderStore.put(folder);
+    }
+    for (const doc of docsToWrite) {
+      docStore.put(doc);
+    }
+    for (const page of pagesToWrite) {
+      pageStore.put(page);
+    }
+  } catch (err) {
+    try {
+      writeTx.abort();
+    } catch {
+      // transação já abortada
+    }
+    throw new Error(translateErrorPtBr(err, 'Erro ao gravar dados restaurados no armazenamento local.'));
+  }
+
+  await txDone(writeTx);
 
   report(100, 'Backup restaurado com sucesso!');
   return {
-    restoredDocuments,
-    restoredPages,
-    restoredFolders
+    restoredDocuments: docsToWrite.length,
+    restoredPages: pagesToWrite.length,
+    restoredFolders: foldersToWrite.length
   };
 }

@@ -186,4 +186,39 @@ describe('backupService — exportação e restauração .zip com fflate (zero B
     expect(docs).toHaveLength(1);
     expect(docs[0].title).toBe('Intacto');
   });
+
+  it('sanitiza folder.color inválido na criação/restauração e rejeita tipos inválidos no metadata.json', async () => {
+    const f = await createFolder('Segura', '#ff00aa; background:url(x)');
+    expect(f.color).toBe('#10B981');
+
+    const badTypesZip = zipSync({
+      'metadata.json': strToU8(
+        JSON.stringify({
+          schemaVersion: 1,
+          folders: 'nao-array',
+          documents: [],
+          pages: []
+        })
+      )
+    });
+    await expect(restoreLocalBackupZip(badTypesZip)).rejects.toThrow(/não suportada|inválida/i);
+
+    const badColorZip = zipSync({
+      'metadata.json': strToU8(
+        JSON.stringify({
+          schemaVersion: 1,
+          folders: [{ id: 'f_evil', name: 'Importada', color: 'javascript:alert(1)' }],
+          documents: [{ id: 'd_ok', title: 'Doc OK', folderId: 'f_evil', pageOrder: ['p_ok'] }],
+          pages: [{ id: 'p_ok', documentId: 'd_ok', originalPath: 'images/p_ok/original.jpg' }]
+        })
+      ),
+      'images/p_ok/original.jpg': new Uint8Array([0xff, 0xd8, 0xff, 1, 2])
+    });
+
+    await restoreLocalBackupZip(badColorZip);
+    const folders = await listFolders();
+    const importedFolder = folders.find((item) => item.name === 'Importada');
+    expect(importedFolder).toBeDefined();
+    expect(importedFolder.color).toBe('#10B981');
+  });
 });

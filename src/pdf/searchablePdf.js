@@ -9,6 +9,7 @@
  */
 
 import { canvasToBlob, decodeImageWithExif, DEFAULT_JPEG_QUALITY, releaseCanvas } from '../utils/imageUtils.js';
+import { translateErrorPtBr } from '../utils/fileUtils.js';
 
 export const A4_WIDTH_PT = 595.28;
 export const FONT_URL = '/fonts/Roboto-Regular.ttf';
@@ -140,6 +141,8 @@ export async function ensureSupportedPdfImage(input) {
     canvas.width = decoded.width;
     canvas.height = decoded.height;
     const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, decoded.width, decoded.height);
     ctx.drawImage(decoded.source, 0, 0, decoded.width, decoded.height);
     const jpegBlob = await canvasToBlob(canvas, 'image/jpeg', DEFAULT_JPEG_QUALITY);
     const jpegBytes = new Uint8Array(await jpegBlob.arrayBuffer());
@@ -250,7 +253,12 @@ export async function buildPdfBytes(docBundle, options = {}) {
   report(0, pages.length, 'Carregando gerador de PDF local...');
 
   // Lazy loading real: pdf-lib e @pdf-lib/fontkit só são carregados ao exportar PDF
-  const pdfLib = await import('pdf-lib');
+  let pdfLib;
+  try {
+    pdfLib = await import('pdf-lib');
+  } catch (err) {
+    throw new Error(translateErrorPtBr(err, 'Não foi possível carregar o gerador de PDF local.'));
+  }
   const {
     PDFDocument,
     PDFNumber,
@@ -278,7 +286,12 @@ export async function buildPdfBytes(docBundle, options = {}) {
   let unitAscentHeight = 0.92;
 
   if (mode === 'searchable') {
-    const fontkitModule = await import('@pdf-lib/fontkit');
+    let fontkitModule;
+    try {
+      fontkitModule = await import('@pdf-lib/fontkit');
+    } catch (err) {
+      throw new Error(translateErrorPtBr(err, 'Não foi possível carregar o módulo de fontes do PDF.'));
+    }
     const fontkit = fontkitModule.default || fontkitModule;
     pdfDoc.registerFontkit(fontkit);
 
@@ -320,14 +333,8 @@ export async function buildPdfBytes(docBundle, options = {}) {
         const ocrImgW = pageData.ocrData.imageWidth || pageData.width || embeddedImage.width;
         const ocrImgH = pageData.ocrData.imageHeight || pageData.height || embeddedImage.height;
 
-        // Registra a fonte TTF nos recursos (/Resources /Font) da página
-        const fontKey = pdfPage.node.newFontDictionary(embeddedFont.name, embeddedFont.ref);
-
-        const operators = [
-          pushGraphicsState(),
-          beginText(),
-          setTextRenderingMode(TextRenderingMode.Invisible) // 3 Tr (texto invisível nativo)
-        ];
+        // Prepara e codifica palavras válidas antes de gravar operadores na página
+        const preparedDraws = [];
 
         for (const item of orderedWords) {
           const mapped = mapWordBboxToPdf({
@@ -368,24 +375,46 @@ export async function buildPdfBytes(docBundle, options = {}) {
             encodedText = embeddedFont.encodeText(safeToken);
           }
 
-          operators.push(
-            setFontAndSize(fontKey, Number(mapped.fontSize.toFixed(2))),
-            PDFOperator.of(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of(tzPercent)]), // Tz
-            setTextMatrix(1, 0, 0, 1, Number(mapped.xPdf.toFixed(2)), Number(mapped.yBaselinePdf.toFixed(2))),
-            showText(encodedText)
-          );
-          totalWordsEmbedded += 1;
+          preparedDraws.push({ mapped, tzPercent, encodedText });
         }
 
-        // Restaura escala horizontal padrão e fecha estado gráfico isolado (q ... Q)
-        operators.push(
-          PDFOperator.of(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of(100)]),
-          endText(),
-          popGraphicsState()
-        );
+        if (preparedDraws.length > 0) {
+          // Registra a fonte TTF nos recursos (/Resources /Font) da página
+          const fontKey = pdfPage.node.newFontDictionary(embeddedFont.name, embeddedFont.ref);
 
-        pdfPage.pushOperators(...operators);
-        searchablePagesCount += 1;
+          const operators = [
+            pushGraphicsState(),
+            beginText(),
+            setTextRenderingMode(TextRenderingMode.Invisible) // 3 Tr (texto invisível nativo)
+          ];
+
+          for (const draw of preparedDraws) {
+            operators.push(
+              setFontAndSize(fontKey, Number(draw.mapped.fontSize.toFixed(2))),
+              PDFOperator.of(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of(draw.tzPercent)]), // Tz
+              setTextMatrix(
+                1,
+                0,
+                0,
+                1,
+                Number(draw.mapped.xPdf.toFixed(2)),
+                Number(draw.mapped.yBaselinePdf.toFixed(2))
+              ),
+              showText(draw.encodedText)
+            );
+            totalWordsEmbedded += 1;
+          }
+
+          // Restaura escala horizontal padrão e fecha estado gráfico isolado (q ... Q)
+          operators.push(
+            PDFOperator.of(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of(100)]),
+            endText(),
+            popGraphicsState()
+          );
+
+          pdfPage.pushOperators(...operators);
+          searchablePagesCount += 1;
+        }
       }
     }
   }

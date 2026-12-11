@@ -27,8 +27,10 @@ export class CropLoupeController {
     this.onChange = onChange;
 
     this.decoded = null;
+    this.destroyed = false;
     this.imgRect = { x: 0, y: 0, width: 1, height: 1 };
     this.activeIndex = -1;
+    this.activePointerId = null;
     this.pointerCss = { x: 0, y: 0 };
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
 
@@ -42,6 +44,7 @@ export class CropLoupeController {
     this.canvas.addEventListener('pointermove', this._onPointerMove);
     this.canvas.addEventListener('pointerup', this._onPointerUp);
     this.canvas.addEventListener('pointercancel', this._onPointerUp);
+    this.canvas.addEventListener('lostpointercapture', this._onPointerUp);
     window.addEventListener('resize', this._onResize);
   }
 
@@ -50,11 +53,20 @@ export class CropLoupeController {
    * @param {Blob} blob
    */
   async loadImage(blob) {
+    if (this.destroyed) return;
     if (this.decoded) {
       this.decoded.release();
       this.decoded = null;
     }
-    this.decoded = await decodeImageWithExif(blob);
+    const decoded = await decodeImageWithExif(blob);
+    if (this.destroyed) {
+      decoded.release();
+      return;
+    }
+    if (this.decoded) {
+      this.decoded.release();
+    }
+    this.decoded = decoded;
     this.resize();
   }
 
@@ -123,7 +135,9 @@ export class CropLoupeController {
   }
 
   _handlePointerDown(event) {
-    if (!this.decoded) return;
+    if (this.destroyed || !this.decoded) return;
+    if (this.activePointerId !== null) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     event.preventDefault();
     const pt = this._getEventCssPoint(event);
 
@@ -141,6 +155,7 @@ export class CropLoupeController {
 
     if (closestIdx !== -1) {
       this.activeIndex = closestIdx;
+      this.activePointerId = event.pointerId;
       this.pointerCss = pt;
       try {
         this.canvas.setPointerCapture(event.pointerId);
@@ -152,7 +167,8 @@ export class CropLoupeController {
   }
 
   _handlePointerMove(event) {
-    if (this.activeIndex === -1 || !this.decoded) return;
+    if (this.destroyed || this.activeIndex === -1 || !this.decoded) return;
+    if (this.activePointerId !== null && event.pointerId !== this.activePointerId) return;
     event.preventDefault();
     const pt = this._getEventCssPoint(event);
     this.pointerCss = pt;
@@ -165,13 +181,17 @@ export class CropLoupeController {
 
   _handlePointerUp(event) {
     if (this.activeIndex === -1) return;
+    if (this.activePointerId !== null && event.pointerId !== this.activePointerId) return;
     try {
       this.canvas.releasePointerCapture(event.pointerId);
     } catch {
       // Ignora
     }
     this.activeIndex = -1;
-    this.draw();
+    this.activePointerId = null;
+    if (!this.destroyed) {
+      this.draw();
+    }
   }
 
   draw() {
@@ -323,10 +343,21 @@ export class CropLoupeController {
   }
 
   destroy() {
+    this.destroyed = true;
+    if (this.activePointerId !== null) {
+      try {
+        this.canvas.releasePointerCapture(this.activePointerId);
+      } catch {
+        // Ignora
+      }
+      this.activePointerId = null;
+    }
+    this.activeIndex = -1;
     this.canvas.removeEventListener('pointerdown', this._onPointerDown);
     this.canvas.removeEventListener('pointermove', this._onPointerMove);
     this.canvas.removeEventListener('pointerup', this._onPointerUp);
     this.canvas.removeEventListener('pointercancel', this._onPointerUp);
+    this.canvas.removeEventListener('lostpointercapture', this._onPointerUp);
     window.removeEventListener('resize', this._onResize);
 
     if (this.decoded) {

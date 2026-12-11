@@ -1174,14 +1174,17 @@ select:focus-visible {
   top: 10px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100% - 24px);
   padding: 6px 12px;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: rgba(11, 15, 20, 0.86);
   border: 1px solid var(--border-strong);
   color: var(--text);
   font-size: 0.78rem;
   font-weight: 600;
-  white-space: nowrap;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: break-word;
   pointer-events: none;
 }
 
@@ -1356,7 +1359,7 @@ select:focus-visible {
   grid-template-columns: 78px 1fr 40px;
   align-items: center;
   gap: 10px;
-  min-height: 36px;
+  min-height: var(--tap-min);
 }
 
 .slider-row__label {
@@ -1374,8 +1377,11 @@ select:focus-visible {
 
 .slider-row input[type='range'] {
   width: 100%;
+  min-height: var(--tap-min);
+  height: var(--tap-min);
+  margin: 0;
   accent-color: var(--accent);
-  height: 28px;
+  cursor: pointer;
 }
 
 /* Overlay de processamento local */

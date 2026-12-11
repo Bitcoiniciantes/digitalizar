@@ -22,10 +22,11 @@ import { PinchZoomController } from './pinchZoom.js';
  *     error: string
  *   },
  *   pdfState: {
+ *     docId?: string|null,
  *     generating: boolean,
  *     message: string,
  *     needsOcrPrompt: boolean,
- *     lastPdf: { blob: Blob, filename: string, mode: string, pageCount: number, size: number } | null
+ *     lastPdf: { blob: Blob, filename: string, mode: string, pageCount: number, size: number, docId?: string } | null
  *   },
  *   urlRegistry: import('../utils/fileUtils.js').ObjectUrlRegistry,
  *   onBack: () => void,
@@ -176,6 +177,9 @@ export function renderDocumentViewer({
           <span>Copiar texto</span>
         </button>
       </div>
+      <p class="card__desc">
+        A edição manual atualiza o texto para cópia e busca local no app (o PDF pesquisável mantém as posições originais do OCR).
+      </p>
       ${pages
         .map((page, index) => {
           const currentText = page.ocrData?.editedText ?? page.ocrData?.text ?? '';
@@ -185,7 +189,7 @@ export function renderDocumentViewer({
             <div class="ocr-page-block" data-ocr-page-id="${escapeHtml(page.id)}">
               <div class="section-header" style="margin-top:0;">
                 <label class="field__label" for="ocr-text-${index}">
-                  Página ${index + 1} (${wordsCount} palavras${conf > 0 ? ` • ${conf}% conf.` : ''})
+                  Página ${index + 1} — texto para cópia e busca local (${wordsCount} palavras${conf > 0 ? ` • ${conf}% conf.` : ''})
                 </label>
               </div>
               <textarea
@@ -194,6 +198,7 @@ export function renderDocumentViewer({
                 data-ocr-input="${escapeHtml(page.id)}"
                 data-testid="ocr-textarea-${index}"
                 placeholder="Nenhum texto detectado nesta página. Você pode digitar manualmente."
+                ${ocrState.running ? 'disabled' : ''}
               >${escapeHtml(currentText)}</textarea>
               <button
                 type="button"
@@ -201,9 +206,10 @@ export function renderDocumentViewer({
                 data-action="save-page-ocr"
                 data-page-id="${escapeHtml(page.id)}"
                 data-testid="btn-save-ocr-text-${index}"
+                ${ocrState.running ? 'disabled' : ''}
               >
                 ${ICONS.check}
-                <span>Salvar edição do texto (Pág. ${index + 1})</span>
+                <span>Salvar texto p/ cópia e busca (Pág. ${index + 1})</span>
               </button>
             </div>
           `;
@@ -243,10 +249,11 @@ export function renderDocumentViewer({
           })
           .join('');
 
-  const safePdfState = pdfState || { generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
-  const pdfDisabled = ocrState.running || safePdfState.generating || pages.length === 0;
+  const safePdfState = pdfState || { docId: null, generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
+  const pdfMatchesDoc = !safePdfState.docId || safePdfState.docId === doc.id;
+  const pdfDisabled = ocrState.running || (safePdfState.generating && pdfMatchesDoc) || pages.length === 0;
 
-  const pdfNeedsOcrHtml = safePdfState.needsOcrPrompt
+  const pdfNeedsOcrHtml = safePdfState.needsOcrPrompt && pdfMatchesDoc
     ? `
       <div class="card card--warning" data-testid="pdf-needs-ocr-prompt">
         <p class="card__title">${ICONS.alert} <span>OCR necessário para PDF pesquisável</span></p>
@@ -266,7 +273,7 @@ export function renderDocumentViewer({
     `
     : '';
 
-  const pdfReadyHtml = safePdfState.lastPdf
+  const pdfReadyHtml = safePdfState.lastPdf && pdfMatchesDoc && (!safePdfState.lastPdf.docId || safePdfState.lastPdf.docId === doc.id)
     ? `
       <div class="card card--accent" data-testid="pdf-ready-banner">
         <p class="card__title">${ICONS.check} <span>${safePdfState.lastPdf.mode === 'searchable' ? 'PDF Pesquisável' : 'PDF Normal'} pronto</span></p>
@@ -444,6 +451,7 @@ export function renderDocumentViewer({
       const ok = await copyToClipboard(allText);
       onToast(ok ? 'Texto copiado com sucesso!' : 'Não foi possível copiar automaticamente.');
     } else if (action === 'save-page-ocr') {
+      if (ocrState.running) return;
       const pageId = actionEl.dataset.pageId;
       const textarea = main.querySelector(`[data-ocr-input="${CSS.escape(pageId)}"]`);
       if (textarea) {

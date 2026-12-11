@@ -91,17 +91,19 @@ export class PinchZoomController {
     this.lastTapTime = 0;
     this.lastTapX = 0;
     this.lastTapY = 0;
+    this.multiTouchActive = false;
 
     this._onTouchStart = this._handleTouchStart.bind(this);
     this._onTouchMove = this._handleTouchMove.bind(this);
     this._onTouchEnd = this._handleTouchEnd.bind(this);
+    this._onTouchCancel = this._handleTouchCancel.bind(this);
     this._onDblClick = this._handleDblClick.bind(this);
 
     this.viewportEl.style.touchAction = getTouchActionForScale(this.scale);
     this.viewportEl.addEventListener('touchstart', this._onTouchStart, { passive: false });
     this.viewportEl.addEventListener('touchmove', this._onTouchMove, { passive: false });
     this.viewportEl.addEventListener('touchend', this._onTouchEnd, { passive: true });
-    this.viewportEl.addEventListener('touchcancel', this._onTouchEnd, { passive: true });
+    this.viewportEl.addEventListener('touchcancel', this._onTouchCancel, { passive: true });
     this.viewportEl.addEventListener('dblclick', this._onDblClick);
 
     this._applyTransform(false);
@@ -169,8 +171,21 @@ export class PinchZoomController {
   }
 
   _handleTouchStart(event) {
+    if (event.touches.length > 2) {
+      this.multiTouchActive = true;
+      this.isPinching = false;
+      this.isPanning = false;
+      this.lastTapTime = 0;
+      if (this.scale <= 1.05) {
+        this.reset();
+      }
+      return;
+    }
+
     if (event.touches.length === 2) {
       event.preventDefault();
+      this.multiTouchActive = true;
+      this.lastTapTime = 0;
       this.isPinching = true;
       this.isPanning = false;
       this.pinchStartDist = Math.max(10, this._getDistance(event.touches[0], event.touches[1]));
@@ -191,6 +206,17 @@ export class PinchZoomController {
   }
 
   _handleTouchMove(event) {
+    if (event.touches.length > 2) {
+      this.multiTouchActive = true;
+      this.isPinching = false;
+      this.isPanning = false;
+      this.lastTapTime = 0;
+      if (this.scale <= 1.05) {
+        this.reset();
+      }
+      return;
+    }
+
     if (this.isPinching && event.touches.length === 2) {
       event.preventDefault();
       const dist = this._getDistance(event.touches[0], event.touches[1]);
@@ -214,12 +240,36 @@ export class PinchZoomController {
     }
   }
 
+  _handleTouchCancel() {
+    this.isPinching = false;
+    this.isPanning = false;
+    this.lastTapTime = 0;
+    this.multiTouchActive = false;
+    if (this.scale <= 1.05) {
+      this.reset();
+    }
+  }
+
   _handleTouchEnd(event) {
+    if (event.type === 'touchcancel') {
+      this._handleTouchCancel();
+      return;
+    }
+
     if (this.isPinching && event.touches.length < 2) {
       this.isPinching = false;
       if (this.scale <= 1.05) {
         this.reset();
       }
+      if (event.touches.length === 0) {
+        this.multiTouchActive = false;
+      }
+      return;
+    }
+
+    if (event.touches.length === 0 && this.multiTouchActive) {
+      this.multiTouchActive = false;
+      this.isPanning = false;
       return;
     }
 
@@ -249,7 +299,7 @@ export class PinchZoomController {
     this.viewportEl.removeEventListener('touchstart', this._onTouchStart);
     this.viewportEl.removeEventListener('touchmove', this._onTouchMove);
     this.viewportEl.removeEventListener('touchend', this._onTouchEnd);
-    this.viewportEl.removeEventListener('touchcancel', this._onTouchEnd);
+    this.viewportEl.removeEventListener('touchcancel', this._onTouchCancel);
     this.viewportEl.removeEventListener('dblclick', this._onDblClick);
   }
 }

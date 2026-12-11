@@ -86,6 +86,22 @@ export async function closeDatabase() {
   }
 }
 
+function normalizeIdbError(err, fallbackMsg) {
+  if (
+    err &&
+    (err.name === 'QuotaExceededError' ||
+      err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      /QuotaExceededError|exceeded the quota|quota has been exceeded/i.test(String(err.message || '')))
+  ) {
+    const quotaErr = new Error(
+      'Armazenamento cheio no dispositivo. Exporte um backup (.zip) e exclua documentos antigos para liberar espaço.'
+    );
+    quotaErr.name = 'QuotaExceededError';
+    return quotaErr;
+  }
+  return err || new Error(fallbackMsg);
+}
+
 /**
  * Converte um IDBRequest em Promise.
  * @template T
@@ -95,7 +111,7 @@ export async function closeDatabase() {
 export function reqToPromise(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onerror = () => reject(normalizeIdbError(request.error, 'Erro na operação IndexedDB.'));
   });
 }
 
@@ -107,8 +123,8 @@ export function reqToPromise(request) {
 export function txDone(tx) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('Erro na transação IndexedDB.'));
-    tx.onabort = () => reject(tx.error || new Error('Transação IndexedDB cancelada.'));
+    tx.onerror = () => reject(normalizeIdbError(tx.error, 'Erro na transação IndexedDB.'));
+    tx.onabort = () => reject(normalizeIdbError(tx.error, 'Transação IndexedDB cancelada.'));
   });
 }
 

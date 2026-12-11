@@ -287,9 +287,13 @@ async function run() {
       `Dimensão máxima armazenada excede 2200px: ${dbAudit.maxDimensionFound}`
     );
 
-    // 9. Testa reabertura não destrutiva pelo Viewer
+    // 9. Testa reabertura não destrutiva pelo Viewer + confirmação de descarte ao voltar
     await page.click('[data-testid="viewer-edit-pages"]');
     await page.waitForSelector('[data-testid="enhance-preview-img"]', { timeout: 15000 });
+    page.once('dialog', async (dialog) => {
+      assert.match(dialog.message(), /Descartar 2 página/i);
+      await dialog.accept();
+    });
     await page.click('[data-testid="enhance-back"]');
 
     // 10. Testa tela da Câmera: <video playsinline autoplay muted> + fallback de câmera nativa

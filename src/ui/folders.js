@@ -3,7 +3,7 @@
  */
 
 import { ICONS } from './icons.js';
-import { escapeHtml } from '../utils/fileUtils.js';
+import { escapeHtml, sanitizeFolderColor } from '../utils/fileUtils.js';
 
 const FOLDER_COLORS = ['#10B981', '#38BDF8', '#A78BFA', '#F59E0B', '#F43F5E', '#94A3B8'];
 
@@ -77,7 +77,7 @@ export function renderFoldersView({
               <div class="list-row" style="flex-direction:column; align-items:stretch; gap:8px;" data-testid="folder-row" data-folder-card="${escapeHtml(folder.id)}">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
                   <button type="button" class="list-row__main" style="flex:1; text-align:left; min-height:48px;" data-open-folder="${escapeHtml(folder.id)}">
-                    <span class="chip__dot" style="width:12px; height:12px; background:${escapeHtml(folder.color || '#10B981')}"></span>
+                    <span class="chip__dot" style="width:12px; height:12px; background:${sanitizeFolderColor(folder.color)}"></span>
                     <div>
                       <div class="list-row__title">${escapeHtml(folder.name)}</div>
                       <div class="list-row__sub">${total} ${total === 1 ? 'documento' : 'documentos'}</div>
@@ -132,7 +132,7 @@ export function renderFoldersView({
   form.addEventListener('click', (event) => {
     const sw = event.target.closest('[data-color]');
     if (!sw) return;
-    selectedColor = sw.dataset.color;
+    selectedColor = sanitizeFolderColor(sw.dataset.color);
     form.querySelectorAll('[data-color]').forEach((el) => {
       el.classList.toggle('swatch--active', el === sw);
     });
