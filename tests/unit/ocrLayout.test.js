@@ -1,7 +1,19 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
-import { buildDocumentOcrText, normalizeTesseractResult, sanitizeBbox } from '../../src/ocr/ocrLayout.js';
-import { getLocalTesseractPaths, getOcrWorkerStats, OcrRunner } from '../../src/ocr/ocrEngine.js';
+import {
+  buildDocumentOcrText,
+  joinHyphenatedLines,
+  normalizeTesseractResult,
+  sanitizeBbox
+} from '../../src/ocr/ocrLayout.js';
+import { buildOcrGrayMat, shouldUseGrayscaleForOcr } from '../../src/scanner/imageEnhancer.js';
+import { createMatScope, getMatMemoryStats, resetMatMemoryStats } from '../../src/scanner/opencvLoader.js';
+import { getLocalTesseractPaths, getOcrWorkerStats, getTesseractCorePath, OcrRunner } from '../../src/ocr/ocrEngine.js';
+import {
+  deleteLegacyModelCache,
+  LEGACY_MODEL_CACHE_NAME,
+  OFFLINE_CACHE_NAMES
+} from '../../src/pwa/offlineAssets.js';
 import { ScanSession } from '../../src/scanner/scanner.js';
 import { CameraService } from '../../src/camera/cameraService.js';
 import { closeDatabase, DB_NAME } from '../../src/database/db.js';
@@ -91,7 +103,47 @@ describe('ocrLayout — normalização da árvore blocks v7 e validação de bbo
     const paths = getLocalTesseractPaths('https://digitalizar.pages.dev/');
     expect(paths.workerPath).toBe('https://digitalizar.pages.dev/tesseract/worker.min.js');
     expect(paths.corePath).toBe('https://digitalizar.pages.dev/tesseract');
-    expect(paths.langPath).toBe('https://digitalizar.pages.dev/models');
+    expect(paths.langPath).toBe('https://digitalizar.pages.dev/models/v2');
+  });
+
+  it('força core simd/base (nunca relaxedsimd, que aborta com tessdata_best: DotProductSSE ausente)', () => {
+    expect(getTesseractCorePath('https://app.test/tesseract', { simdSupported: true })).toBe(
+      'https://app.test/tesseract/tesseract-core-simd-lstm.wasm.js'
+    );
+    expect(getTesseractCorePath('https://app.test/tesseract', { simdSupported: false })).toBe(
+      'https://app.test/tesseract/tesseract-core-lstm.wasm.js'
+    );
+    expect(getTesseractCorePath('https://app.test/tesseract')).toBe(
+      'https://app.test/tesseract/tesseract-core-lstm.wasm.js'
+    );
+    expect(getTesseractCorePath('https://app.test/tesseract', { simdSupported: true })).not.toContain('relaxed');
+  });
+
+  it('usa cache de modelos v2 e apaga o cache legado v1 (tessdata_fast) via deleteLegacyModelCache()', async () => {
+    expect(OFFLINE_CACHE_NAMES.MODELS).toBe('digitalizar-models-v2');
+    expect(LEGACY_MODEL_CACHE_NAME).toBe('digitalizar-offline-models');
+
+    const deletedNames = [];
+    const originalCaches = globalThis.caches;
+    globalThis.caches = {
+      delete: vi.fn(async (name) => {
+        deletedNames.push(name);
+        return name === LEGACY_MODEL_CACHE_NAME;
+      })
+    };
+    try {
+      const removed = await deleteLegacyModelCache();
+      expect(removed).toBe(true);
+      expect(deletedNames).toEqual(['digitalizar-offline-models']);
+      expect(globalThis.caches.delete).toHaveBeenCalledWith('digitalizar-offline-models');
+    } finally {
+      if (originalCaches === undefined) delete globalThis.caches;
+      else globalThis.caches = originalCaches;
+    }
+
+    // Sem Cache Storage disponível, deve falhar suavemente (false, sem lançar)
+    delete globalThis.caches;
+    await expect(deleteLegacyModelCache()).resolves.toBe(false);
   });
 
   it('prefere editedText ao montar texto consolidado multipágina', () => {
@@ -100,6 +152,200 @@ describe('ocrLayout — normalização da árvore blocks v7 e validação de bbo
       { ocrData: { text: 'Original 2' } }
     ]);
     expect(text).toBe('Corrigido 1\n\nOriginal 2');
+  });
+
+  it('une palavras hifenizadas no fim da linha (tropi-\\ncal -> tropical) sem alterar words/bbox', () => {
+    expect(joinHyphenatedLines('A região tropi-\ncal é quente')).toBe('A região tropical é quente');
+    expect(joinHyphenatedLines('infor-\r\nmações úteis')).toBe('informações úteis');
+    // Maiúscula após a quebra não é junção de palavra (ex.: nome próprio no início da linha)
+    expect(joinHyphenatedLines('bem-\nEstar')).toBe('bem-\nEstar');
+
+    const data = {
+      text: 'A região tropi-\ncal e São Pau-\nlo são quentes\n',
+      confidence: 88,
+      blocks: [
+        {
+          paragraphs: [
+            {
+              lines: [
+                {
+                  text: 'A região tropi-\n',
+                  confidence: 90,
+                  bbox: { x0: 10, y0: 10, x1: 400, y1: 50 },
+                  words: [
+                    { text: 'A', confidence: 95, bbox: { x0: 10, y0: 10, x1: 40, y1: 50 } },
+                    { text: 'região', confidence: 94, bbox: { x0: 50, y0: 10, x1: 160, y1: 50 } },
+                    { text: 'tropi-', confidence: 80, bbox: { x0: 170, y0: 10, x1: 300, y1: 50 } }
+                  ]
+                },
+                {
+                  text: 'cal e São Pau-\n',
+                  confidence: 89,
+                  bbox: { x0: 10, y0: 70, x1: 400, y1: 110 },
+                  words: [
+                    { text: 'cal', confidence: 85, bbox: { x0: 10, y0: 70, x1: 90, y1: 110 } },
+                    { text: 'e', confidence: 99, bbox: { x0: 100, y0: 70, x1: 130, y1: 110 } },
+                    { text: 'São', confidence: 93, bbox: { x0: 140, y0: 70, x1: 220, y1: 110 } },
+                    { text: 'Pau-', confidence: 82, bbox: { x0: 230, y0: 70, x1: 330, y1: 110 } }
+                  ]
+                },
+                {
+                  text: 'lo são quentes\n',
+                  confidence: 91,
+                  bbox: { x0: 10, y0: 130, x1: 400, y1: 170 },
+                  words: [
+                    { text: 'lo', confidence: 84, bbox: { x0: 10, y0: 130, x1: 80, y1: 170 } },
+                    { text: 'são', confidence: 96, bbox: { x0: 90, y0: 130, x1: 170, y1: 170 } },
+                    { text: 'quentes', confidence: 95, bbox: { x0: 180, y0: 130, x1: 340, y1: 170 } }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+
+    const normalized = normalizeTesseractResult(data, { lang: 'por', imageWidth: 1000, imageHeight: 1400 });
+
+    // Texto corrido (cópia/busca): hifenização removida
+    expect(normalized.text).toContain('tropical');
+    expect(normalized.text).toContain('São Paulo');
+    expect(normalized.text).not.toContain('tropi-\ncal');
+    expect(normalized.editedText).toBe(normalized.text);
+
+    // Camada do PDF pesquisável INALTERADA: palavras e bboxes originais preservados
+    expect(normalized.words.map((w) => w.text)).toEqual([
+      'A',
+      'região',
+      'tropi-',
+      'cal',
+      'e',
+      'São',
+      'Pau-',
+      'lo',
+      'são',
+      'quentes'
+    ]);
+    expect(normalized.words[2].bbox).toEqual({ x0: 170, y0: 10, x1: 300, y1: 50 });
+    expect(normalized.words[3].bbox).toEqual({ x0: 10, y0: 70, x1: 90, y1: 110 });
+  });
+});
+
+describe('OCR grayscale suave — mapeamento de filtros e zero vazamento de cv.Mat', () => {
+  it('aplica grayscale suave apenas nos filtros agressivos (bw/high_contrast/document/optimized)', () => {
+    expect(shouldUseGrayscaleForOcr('bw')).toBe(true);
+    expect(shouldUseGrayscaleForOcr('high_contrast')).toBe(true);
+    expect(shouldUseGrayscaleForOcr('high-contrast')).toBe(true); // alias literal da especificação
+    expect(shouldUseGrayscaleForOcr('document')).toBe(true);
+    expect(shouldUseGrayscaleForOcr('optimized')).toBe(true);
+    expect(shouldUseGrayscaleForOcr('original')).toBe(false);
+    expect(shouldUseGrayscaleForOcr('color')).toBe(false);
+    expect(shouldUseGrayscaleForOcr('grayscale')).toBe(false);
+  });
+
+  it('buildOcrGrayMat libera todos os cv.Mat (redimensiona p/ dims exatas do processedBlob) com 0 vivos', () => {
+    class FakeMat {
+      constructor(cols = 0, rows = 0) {
+        this.cols = cols;
+        this.rows = rows;
+        this.deleted = false;
+      }
+      delete() {
+        this.deleted = true;
+      }
+    }
+    class FakeSize {
+      constructor(w, h) {
+        this.width = w;
+        this.height = h;
+      }
+    }
+    const fakeCv = {
+      Mat: FakeMat,
+      Size: FakeSize,
+      COLOR_RGBA2GRAY: 7,
+      INTER_AREA: 3,
+      cvtColor(src, dst) {
+        dst.cols = src.cols;
+        dst.rows = src.rows;
+      },
+      resize(_src, dst, size) {
+        dst.cols = size.width;
+        dst.rows = size.height;
+      }
+    };
+
+    resetMatMemoryStats();
+    const scope = createMatScope();
+    try {
+      const warped = scope.track(new FakeMat(1000, 1400));
+      const gray = buildOcrGrayMat(fakeCv, warped, scope, 500, 700);
+
+      // Exatamente as dimensões alvo do processedBlob (alinhamento 1:1 do bbox)
+      expect(gray.cols).toBe(500);
+      expect(gray.rows).toBe(700);
+
+      scope.release(warped);
+      scope.dispose();
+
+      expect(gray.deleted).toBe(true);
+      const stats = getMatMemoryStats();
+      expect(stats.allocated).toBe(stats.deleted);
+      expect(stats.live).toBe(0);
+    } finally {
+      scope.dispose();
+    }
+    expect(getMatMemoryStats().live).toBe(0);
+  });
+
+  it('buildOcrGrayMat sem resize também libera tudo ao fim do scope (0 cv.Mat vivos)', () => {
+    class FakeMat {
+      constructor(cols = 0, rows = 0) {
+        this.cols = cols;
+        this.rows = rows;
+        this.deleted = false;
+      }
+      delete() {
+        this.deleted = true;
+      }
+    }
+    const fakeCv = {
+      Mat: FakeMat,
+      Size: class {
+        constructor(w, h) {
+          this.width = w;
+          this.height = h;
+        }
+      },
+      COLOR_RGBA2GRAY: 7,
+      INTER_AREA: 3,
+      cvtColor(src, dst) {
+        dst.cols = src.cols;
+        dst.rows = src.rows;
+      },
+      resize(_src, dst, size) {
+        dst.cols = size.width;
+        dst.rows = size.height;
+      }
+    };
+
+    resetMatMemoryStats();
+    const scope = createMatScope();
+    try {
+      const warped = scope.track(new FakeMat(800, 1000));
+      const gray = buildOcrGrayMat(fakeCv, warped, scope, 800, 1000);
+      expect(gray.cols).toBe(800);
+      expect(gray.rows).toBe(1000);
+      scope.release(warped);
+      scope.dispose();
+      expect(gray.deleted).toBe(true);
+    } finally {
+      scope.dispose();
+    }
+    const stats = getMatMemoryStats();
+    expect(stats.live).toBe(0);
+    expect(stats.allocated).toBe(stats.deleted);
   });
 });
 

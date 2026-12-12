@@ -182,7 +182,7 @@ export function renderSettingsView({
         <span class="badge badge--accent">${ocrLang === OCR_LANGUAGES.POR_ENG ? 'por+eng' : 'por'}</span>
       </div>
       <p class="card__desc">
-        Escolha quais modelos locais (<code>tessdata_fast</code>) usar ao extrair texto de documentos.
+        Escolha quais modelos locais usar ao extrair texto de documentos (<code>tessdata_best</code> em português para máxima precisão em acentos e cedilha; <code>tessdata_fast</code> no inglês opcional).
       </p>
       <div class="segmented" role="radiogroup" aria-label="Idioma do OCR">
         <button
@@ -192,7 +192,7 @@ export function renderSettingsView({
           data-ocr-lang="por"
           data-testid="ocr-lang-por"
         >
-          Português (0,95 MB)
+          Português (6,6 MB)
         </button>
         <button
           type="button"

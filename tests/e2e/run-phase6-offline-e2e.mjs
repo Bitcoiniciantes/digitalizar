@@ -171,7 +171,7 @@ async function run() {
     assert.ok(cachedPaths.includes('/opencv/opencv.js'), 'OpenCV não está em cache');
     assert.ok(cachedPaths.includes('/tesseract/worker.min.js'), 'Tesseract worker não está em cache');
     assert.ok(cachedPaths.some((p) => p.startsWith('/tesseract/tesseract-core')), 'Core WASM single-thread não está em cache');
-    assert.ok(cachedPaths.includes('/models/por.traineddata.gz'), 'Modelo por.traineddata.gz não está em cache');
+    assert.ok(cachedPaths.includes('/models/v2/por.traineddata.gz'), 'Modelo por.traineddata.gz não está em cache');
     assert.ok(cachedPaths.includes('/fonts/Roboto-Regular.ttf'), 'Fonte Roboto-Regular.ttf não está em cache');
     assert.ok(cachedPaths.some((p) => p.includes('/assets/lazy-pdflib')), 'Chunk lazy-pdflib não está em cache');
     assert.ok(cachedPaths.some((p) => p.includes('/assets/lazy-fontkit')), 'Chunk lazy-fontkit não está em cache');
@@ -312,6 +312,8 @@ async function run() {
       { timeout: 15000 }
     );
     await page.click('[data-testid="btn-save-doc"]');
+    // v1.1: botão de OCR fica na aba "Texto OCR"
+    await page.click('[data-testid="viewer-tab-ocr"]');
     await page.waitForSelector('[data-testid="btn-run-ocr"]', { timeout: 20000 });
     await page.click('[data-testid="btn-run-ocr"]');
     await page.waitForSelector('[data-testid="ocr-progress"]', { timeout: 15000 });

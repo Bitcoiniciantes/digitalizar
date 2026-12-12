@@ -1,8 +1,9 @@
 /**
- * Visualizador de Documento (Fases 1, 2 e 3):
- * - Metadados, renomear, pasta, páginas via Blob/ObjectURL, reedição não destrutiva e exclusão integral
- * - OCR 100% local em português (por / por+eng): barra de progresso, cancelar, tratamento de erro/minimização,
- *   cópia 1-toque, edição do texto separada da imagem e indexação imediata para busca local
+ * Visualizador de Documento (Fases 1, 2, 3 e 1.1):
+ * - Imagem da página ativa em primeiro lugar, com pinch-to-zoom, navegação e miniaturas
+ * - 2 abas mobile-first: "Páginas" (visualizador + PDF) e "Texto OCR" (extração/edição)
+ * - Título e pasta editáveis em bottom-sheet acionado pelo lápis do cabeçalho
+ * - OCR 100% local em português (por / por+eng): progresso, cancelar, cópia e indexação local
  */
 
 import { ICONS } from './icons.js';
@@ -26,8 +27,11 @@ import { PinchZoomController } from './pinchZoom.js';
  *     generating: boolean,
  *     message: string,
  *     needsOcrPrompt: boolean,
- *     lastPdf: { blob: Blob, filename: string, mode: string, pageCount: number, size: number, docId?: string } | null
+ *     lastPdf: { blob: Blob, filename: string, mode: string, quality?: string, pageCount: number, size: number, docId?: string } | null
  *   },
+ *   viewerTab?: 'pages'|'ocr',
+ *   activePageIndex?: number,
+ *   pdfQuality?: 'high'|'compact',
  *   urlRegistry: import('../utils/fileUtils.js').ObjectUrlRegistry,
  *   onBack: () => void,
  *   onEditPages: (docId: string) => Promise<void>,
@@ -37,11 +41,14 @@ import { PinchZoomController } from './pinchZoom.js';
  *   onRunOcr: (docId: string) => Promise<void>,
  *   onCancelOcr: () => Promise<void>,
  *   onSavePageOcrText: (docId: string, pageId: string, text: string) => Promise<void>,
- *   onExportPdf: (docId: string, mode: 'normal'|'searchable') => Promise<void>,
- *   onRunOcrThenPdf: (docId: string) => Promise<void>,
+ *   onExportPdf: (docId: string, mode: 'normal'|'searchable', quality: 'high'|'compact') => Promise<void>,
+ *   onRunOcrThenPdf: (docId: string, quality: 'high'|'compact') => Promise<void>,
  *   onShareLastPdf: () => void,
  *   onDownloadLastPdf: () => void,
  *   onOpenLastPdf: () => void,
+ *   onSelectViewerTab: (tab: 'pages'|'ocr') => void,
+ *   onSelectPage: (index: number) => void,
+ *   onChangePdfQuality: (quality: 'high'|'compact') => void,
  *   onToast: (msg: string) => void
  * }} props
  */
@@ -51,6 +58,9 @@ export function renderDocumentViewer({
   ocrLang,
   ocrState,
   pdfState,
+  viewerTab = 'pages',
+  activePageIndex = 0,
+  pdfQuality = 'high',
   urlRegistry,
   onBack,
   onEditPages,
@@ -67,6 +77,9 @@ export function renderDocumentViewer({
   onShareLastPdf,
   onDownloadLastPdf,
   onOpenLastPdf,
+  onSelectViewerTab,
+  onSelectPage,
+  onChangePdfQuality,
   onToast
 }) {
   const fragment = document.createDocumentFragment();
@@ -102,6 +115,9 @@ export function renderDocumentViewer({
   const totalWords = pages.reduce((acc, p) => acc + (p.ocrData?.words?.length || 0), 0);
   const ocrPagesCount = pages.filter((p) => Boolean(p.ocrData)).length;
   const langLabel = ocrLang === OCR_LANGUAGES.POR_ENG ? 'Português + Inglês' : 'Português';
+  const safeTab = viewerTab === 'ocr' ? 'ocr' : 'pages';
+  const safeQuality = pdfQuality === 'compact' ? 'compact' : 'high';
+  const safePageIndex = Math.max(0, Math.min(Number(activePageIndex) || 0, Math.max(0, pages.length - 1)));
 
   header.innerHTML = `
     <div class="top-bar__left">
@@ -111,8 +127,11 @@ export function renderDocumentViewer({
       <h1 class="top-bar__title" data-testid="viewer-title">${escapeHtml(doc.title)}</h1>
     </div>
     <div class="top-bar__actions">
-      <button type="button" class="icon-btn icon-btn--accent" data-action="edit-pages" aria-label="Editar páginas" data-testid="viewer-edit-pages" ${ocrState.running ? 'disabled' : ''}>
+      <button type="button" class="icon-btn icon-btn--accent" data-action="edit-meta" aria-label="Editar título e pasta" data-testid="viewer-edit-meta" ${ocrState.running ? 'disabled' : ''}>
         ${ICONS.edit}
+      </button>
+      <button type="button" class="icon-btn icon-btn--accent" data-action="edit-pages" aria-label="Editar páginas" data-testid="viewer-edit-pages" ${ocrState.running ? 'disabled' : ''}>
+        ${ICONS.gallery}
       </button>
       <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Excluir documento" data-testid="viewer-delete" ${ocrState.running ? 'disabled' : ''}>
         ${ICONS.trash}
@@ -123,6 +142,10 @@ export function renderDocumentViewer({
   header.addEventListener('click', async (event) => {
     if (event.target.closest('[data-action="back"]')) {
       onBack();
+      return;
+    }
+    if (event.target.closest('[data-action="edit-meta"]')) {
+      openMetaModal();
       return;
     }
     if (event.target.closest('[data-action="edit-pages"]')) {
@@ -223,125 +246,7 @@ export function renderDocumentViewer({
     `
     : `<p class="card__desc">Extraia o texto impresso 100% no seu celular para copiar, editar, pesquisar e gerar PDF pesquisável.</p>`;
 
-  const pagesHtml =
-    pages.length === 0
-      ? `<div class="card"><p class="card__desc">Este documento não possui páginas registradas.</p></div>`
-      : pages
-          .map((page, index) => {
-            const blob = page.processedBlob || page.originalBlob;
-            const imgUrl = blob ? urlRegistry.create(blob) : null;
-            return `
-              <figure class="page-preview-card" style="margin:0;">
-                <div class="zoom-viewport" data-zoom-viewport="${index}" data-testid="zoom-viewport-${index}">
-                  ${imgUrl ? `<img class="zoom-viewport__img" src="${imgUrl}" alt="Página ${index + 1}" data-zoom-img="${index}">` : ''}
-                  <button
-                    type="button"
-                    class="zoom-reset-btn"
-                    data-zoom-reset="${index}"
-                    data-testid="zoom-reset-${index}"
-                    style="display:none;"
-                    aria-label="Restaurar zoom da página ${index + 1}"
-                  >
-                    <span data-zoom-label="${index}">2,5×</span> • Resetar
-                  </button>
-                </div>
-                <figcaption class="page-preview-card__caption">
-                  <span>Página ${index + 1} de ${pages.length}</span>
-                  <span class="zoom-hint-badge">Pinça ou 2× toque p/ zoom • ${blob ? escapeHtml(formatBytes(blob.size)) : ''}</span>
-                </figcaption>
-              </figure>
-            `;
-          })
-          .join('');
-
-  const safePdfState = pdfState || { docId: null, generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
-  const pdfMatchesDoc = !safePdfState.docId || safePdfState.docId === doc.id;
-  const pdfDisabled = ocrState.running || busyElsewhere || (safePdfState.generating && pdfMatchesDoc) || pages.length === 0;
-
-  const pdfNeedsOcrHtml = safePdfState.needsOcrPrompt && pdfMatchesDoc
-    ? `
-      <div class="card card--warning" data-testid="pdf-needs-ocr-prompt">
-        <p class="card__title">${ICONS.alert} <span>OCR necessário para PDF pesquisável</span></p>
-        <p class="card__desc">
-          Este documento ainda não passou pelo reconhecimento de texto local. Sem o OCR, o PDF não terá camada de texto selecionável.
-        </p>
-        <div class="ocr-actions-row">
-          <button type="button" class="btn btn--primary" data-action="ocr-then-pdf" data-testid="btn-ocr-then-pdf" ${pdfDisabled ? 'disabled' : ''}>
-            ${ICONS.doc}
-            <span>Rodar OCR e gerar PDF</span>
-          </button>
-          <button type="button" class="btn btn--secondary" data-action="export-pdf-normal" ${pdfDisabled ? 'disabled' : ''}>
-            <span>Gerar PDF normal</span>
-          </button>
-        </div>
-      </div>
-    `
-    : '';
-
-  const pdfReadyHtml = safePdfState.lastPdf && pdfMatchesDoc && (!safePdfState.lastPdf.docId || safePdfState.lastPdf.docId === doc.id)
-    ? `
-      <div class="card card--accent" data-testid="pdf-ready-banner">
-        <p class="card__title">${ICONS.check} <span>${safePdfState.lastPdf.mode === 'searchable' ? 'PDF Pesquisável' : 'PDF Normal'} pronto</span></p>
-        <p class="card__desc">
-          ${escapeHtml(safePdfState.lastPdf.filename)} • ${safePdfState.lastPdf.pageCount} ${safePdfState.lastPdf.pageCount === 1 ? 'página' : 'páginas'} • ${escapeHtml(formatBytes(safePdfState.lastPdf.size))}
-        </p>
-        <div class="ocr-actions-row">
-          <button type="button" class="btn btn--primary" data-action="share-last-pdf" data-testid="btn-share-last-pdf">
-            ${ICONS.shareIos}
-            <span>Compartilhar PDF</span>
-          </button>
-          <button type="button" class="btn btn--secondary" data-action="download-last-pdf" data-testid="btn-download-last-pdf">
-            ${ICONS.download}
-            <span>Baixar</span>
-          </button>
-          <button type="button" class="btn btn--secondary" data-action="open-last-pdf" data-testid="btn-open-last-pdf">
-            ${ICONS.doc}
-            <span>Abrir</span>
-          </button>
-        </div>
-      </div>
-    `
-    : '';
-
-  main.innerHTML = `
-    <section class="card" data-testid="pdf-export-card">
-      <div class="card__header">
-        <h2 class="card__title">${ICONS.download} <span>Gerar PDF (Sob demanda)</span></h2>
-        <span class="badge">Zero duplicação</span>
-      </div>
-      <p class="card__desc">
-        ${
-          safePdfState.generating
-            ? escapeHtml(safePdfState.message || 'Gerando arquivo PDF localmente...')
-            : 'Os PDFs são montados na hora no seu celular, sem ocupar espaço duplicado no armazenamento.'
-        }
-      </p>
-      <div class="ocr-actions-row">
-        <button
-          type="button"
-          class="btn btn--secondary"
-          data-action="export-pdf-normal"
-          data-testid="btn-export-pdf-normal"
-          ${pdfDisabled ? 'disabled' : ''}
-        >
-          ${ICONS.download}
-          <span>PDF Normal</span>
-        </button>
-        <button
-          type="button"
-          class="btn btn--primary"
-          data-action="export-pdf-searchable"
-          data-testid="btn-export-pdf-searchable"
-          ${pdfDisabled ? 'disabled' : ''}
-        >
-          ${ICONS.doc}
-          <span>PDF Pesquisável</span>
-        </button>
-      </div>
-      ${pdfNeedsOcrHtml}
-      ${pdfReadyHtml}
-    </section>
-
+  const ocrPanelHtml = `
     <section class="card card--accent" data-testid="ocr-card">
       <div class="card__header">
         <h2 class="card__title">${ICONS.doc} <span>Texto OCR (100% Local)</span></h2>
@@ -377,48 +282,336 @@ export function renderDocumentViewer({
 
       ${ocrTextBlocksHtml}
     </section>
+  `;
 
-    <section class="card">
-      <form class="field" data-form="rename">
-        <label class="field__label" for="doc-title-input">Título do documento</label>
-        <div style="display:flex; gap:8px;">
-          <input id="doc-title-input" class="field__input" type="text" value="${escapeHtml(doc.title)}" required>
-          <button type="submit" class="btn btn--secondary" aria-label="Salvar título">
-            ${ICONS.check}
+  const activePage = pages[safePageIndex] || null;
+  const activeBlob = activePage ? activePage.processedBlob || activePage.originalBlob : null;
+  const activeImgUrl = activeBlob ? urlRegistry.create(activeBlob) : null;
+
+  const thumbnailsHtml = pages
+    .map((page, index) => {
+      const thumbBlob = page.thumbnailBlob || page.processedBlob || page.originalBlob;
+      const thumbUrl = thumbBlob ? urlRegistry.create(thumbBlob) : null;
+      return `
+        <button
+          type="button"
+          class="page-thumbs__btn ${index === safePageIndex ? 'page-thumbs__btn--active' : ''}"
+          data-action="select-page"
+          data-page-index="${index}"
+          data-testid="page-thumb-${index}"
+          aria-label="Abrir página ${index + 1}"
+          aria-current="${index === safePageIndex ? 'true' : 'false'}"
+        >
+          ${thumbUrl ? `<img class="page-thumbs__img" src="${thumbUrl}" alt="" loading="lazy">` : ''}
+          <span class="page-thumbs__num">${index + 1}</span>
+        </button>
+      `;
+    })
+    .join('');
+
+  const pageViewerHtml =
+    pages.length === 0
+      ? `<div class="card"><p class="card__desc">Este documento não possui páginas registradas.</p></div>`
+      : `
+        <section class="page-viewer-card" data-testid="pages-card">
+          <div class="page-viewer__nav">
+            <button
+              type="button"
+              class="icon-btn"
+              data-action="prev-page"
+              aria-label="Página anterior"
+              data-testid="page-prev"
+              ${safePageIndex === 0 ? 'disabled' : ''}
+            >
+              ${ICONS.back}
+            </button>
+            <span class="page-viewer__counter" data-testid="page-counter">Página ${safePageIndex + 1} de ${pages.length}</span>
+            <button
+              type="button"
+              class="icon-btn"
+              data-action="next-page"
+              aria-label="Próxima página"
+              data-testid="page-next"
+              ${safePageIndex >= pages.length - 1 ? 'disabled' : ''}
+            >
+              ${ICONS.chevronRight}
+            </button>
+          </div>
+
+          <figure class="page-preview-card" style="margin:0;">
+            <div class="zoom-viewport" data-zoom-viewport="${safePageIndex}" data-testid="zoom-viewport-${safePageIndex}">
+              ${
+                activeImgUrl
+                  ? `<img class="zoom-viewport__img" src="${activeImgUrl}" alt="Página ${safePageIndex + 1}" data-zoom-img="${safePageIndex}">`
+                  : ''
+              }
+              <button
+                type="button"
+                class="zoom-reset-btn"
+                data-zoom-reset="${safePageIndex}"
+                data-testid="zoom-reset-${safePageIndex}"
+                style="display:none;"
+                aria-label="Restaurar zoom da página ${safePageIndex + 1}"
+              >
+                <span data-zoom-label="${safePageIndex}">2,5×</span> • Resetar
+              </button>
+            </div>
+            <figcaption class="page-preview-card__caption">
+              <span>Página ${safePageIndex + 1} de ${pages.length}</span>
+              <span class="zoom-hint-badge">Pinça ou 2× toque p/ zoom • ${activeBlob ? escapeHtml(formatBytes(activeBlob.size)) : ''}</span>
+            </figcaption>
+          </figure>
+
+          ${
+            pages.length > 1
+              ? `<div class="page-thumbs" role="tablist" aria-label="Miniaturas das páginas">${thumbnailsHtml}</div>`
+              : ''
+          }
+        </section>
+      `;
+
+  const safePdfState = pdfState || { docId: null, generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
+  const pdfMatchesDoc = !safePdfState.docId || safePdfState.docId === doc.id;
+  const pdfDisabled = ocrState.running || busyElsewhere || (safePdfState.generating && pdfMatchesDoc) || pages.length === 0;
+
+  const pdfNeedsOcrHtml = safePdfState.needsOcrPrompt && pdfMatchesDoc
+    ? `
+      <div class="card card--warning" data-testid="pdf-needs-ocr-prompt">
+        <p class="card__title">${ICONS.alert} <span>OCR necessário para PDF pesquisável</span></p>
+        <p class="card__desc">
+          Este documento ainda não passou pelo reconhecimento de texto local. Sem o OCR, o PDF não terá camada de texto selecionável.
+        </p>
+        <div class="ocr-actions-row">
+          <button type="button" class="btn btn--primary" data-action="ocr-then-pdf" data-testid="btn-ocr-then-pdf" ${pdfDisabled ? 'disabled' : ''}>
+            ${ICONS.doc}
+            <span>Rodar OCR e gerar PDF</span>
+          </button>
+          <button type="button" class="btn btn--secondary" data-action="export-pdf-normal" ${pdfDisabled ? 'disabled' : ''}>
+            <span>Gerar PDF normal</span>
           </button>
         </div>
-      </form>
-      <div class="field">
-        <label class="field__label" for="doc-folder-select">Pasta / Categoria</label>
-        <select id="doc-folder-select" class="field__select">
-          ${folderOptionsHtml}
-        </select>
+      </div>
+    `
+    : '';
+
+  const pdfReadyHtml = safePdfState.lastPdf && pdfMatchesDoc && (!safePdfState.lastPdf.docId || safePdfState.lastPdf.docId === doc.id)
+    ? `
+      <div class="card card--accent" data-testid="pdf-ready-banner">
+        <p class="card__title">${ICONS.check} <span>${safePdfState.lastPdf.mode === 'searchable' ? 'PDF Pesquisável' : 'PDF Normal'}${safePdfState.lastPdf.quality === 'compact' ? ' (Compacto)' : ''} pronto</span></p>
+        <p class="card__desc">
+          ${escapeHtml(safePdfState.lastPdf.filename)} • ${safePdfState.lastPdf.pageCount} ${safePdfState.lastPdf.pageCount === 1 ? 'página' : 'páginas'} • ${escapeHtml(formatBytes(safePdfState.lastPdf.size))}
+        </p>
+        <div class="ocr-actions-row">
+          <button type="button" class="btn btn--primary" data-action="share-last-pdf" data-testid="btn-share-last-pdf">
+            ${ICONS.shareIos}
+            <span>Compartilhar PDF</span>
+          </button>
+          <button type="button" class="btn btn--secondary" data-action="download-last-pdf" data-testid="btn-download-last-pdf">
+            ${ICONS.download}
+            <span>Baixar</span>
+          </button>
+          <button type="button" class="btn btn--secondary" data-action="open-last-pdf" data-testid="btn-open-last-pdf">
+            ${ICONS.doc}
+            <span>Abrir</span>
+          </button>
+        </div>
+      </div>
+    `
+    : '';
+
+  const pdfCardHtml = `
+    <section class="card" data-testid="pdf-export-card">
+      <div class="card__header">
+        <h2 class="card__title">${ICONS.download} <span>Gerar PDF (Sob demanda)</span></h2>
+        <span class="badge">Zero duplicação</span>
       </div>
       <p class="card__desc">
-        Atualizado em ${escapeHtml(formatDatePtBr(doc.updatedAt || doc.createdAt))} • ${pages.length} ${pages.length === 1 ? 'página' : 'páginas'}
+        ${
+          safePdfState.generating
+            ? escapeHtml(safePdfState.message || 'Gerando arquivo PDF localmente...')
+            : 'Os PDFs são montados na hora no seu celular, sem ocupar espaço duplicado no armazenamento.'
+        }
       </p>
-    </section>
 
-    <section class="page-stack" aria-label="Páginas do documento">
-      ${pagesHtml}
+      <div class="field">
+        <span class="field__label" id="pdf-quality-label">Qualidade / compressão</span>
+        <div class="segmented pdf-quality" role="radiogroup" aria-labelledby="pdf-quality-label">
+          <button
+            type="button"
+            class="segmented__btn ${safeQuality === 'high' ? 'segmented__btn--active' : ''}"
+            data-action="pdf-quality"
+            data-quality="high"
+            aria-pressed="${safeQuality === 'high'}"
+            data-testid="pdf-quality-high"
+          >
+            Alta qualidade
+          </button>
+          <button
+            type="button"
+            class="segmented__btn ${safeQuality === 'compact' ? 'segmented__btn--active' : ''}"
+            data-action="pdf-quality"
+            data-quality="compact"
+            aria-pressed="${safeQuality === 'compact'}"
+            data-testid="pdf-quality-compact"
+          >
+            Compacto (WhatsApp)
+          </button>
+        </div>
+        <p class="card__desc">
+          ${
+            safeQuality === 'compact'
+              ? 'Compacto: imagem reduzida para até 1400px no maior lado e JPEG 0,68 — ideal para WhatsApp e portais.'
+              : 'Alta qualidade: mantém a imagem original para máxima nitidez ao imprimir ou arquivar.'
+          }
+        </p>
+      </div>
+
+      <div class="ocr-actions-row">
+        <button
+          type="button"
+          class="btn btn--secondary"
+          data-action="export-pdf-normal"
+          data-testid="btn-export-pdf-normal"
+          ${pdfDisabled ? 'disabled' : ''}
+        >
+          ${ICONS.download}
+          <span>PDF Normal</span>
+        </button>
+        <button
+          type="button"
+          class="btn btn--primary"
+          data-action="export-pdf-searchable"
+          data-testid="btn-export-pdf-searchable"
+          ${pdfDisabled ? 'disabled' : ''}
+        >
+          ${ICONS.doc}
+          <span>PDF Pesquisável</span>
+        </button>
+      </div>
+      ${pdfNeedsOcrHtml}
+      ${pdfReadyHtml}
     </section>
   `;
 
-  const renameForm = main.querySelector('[data-form="rename"]');
+  const pagesPanelHtml = `${pageViewerHtml}${pdfCardHtml}`;
+
+  main.innerHTML = `
+    <div class="viewer-tabs segmented" role="tablist" aria-label="Seções do documento">
+      <button
+        type="button"
+        role="tab"
+        id="viewer-tab-pages"
+        class="segmented__btn ${safeTab === 'pages' ? 'segmented__btn--active' : ''}"
+        data-action="select-tab"
+        data-tab="pages"
+        aria-selected="${safeTab === 'pages'}"
+        aria-controls="viewer-panel-pages"
+        data-testid="viewer-tab-pages"
+      >
+        Páginas
+      </button>
+      <button
+        type="button"
+        role="tab"
+        id="viewer-tab-ocr"
+        class="segmented__btn ${safeTab === 'ocr' ? 'segmented__btn--active' : ''}"
+        data-action="select-tab"
+        data-tab="ocr"
+        aria-selected="${safeTab === 'ocr'}"
+        aria-controls="viewer-panel-ocr"
+        data-testid="viewer-tab-ocr"
+      >
+        Texto OCR
+      </button>
+    </div>
+
+    <div id="viewer-panel-pages" class="viewer-panel" role="tabpanel" aria-labelledby="viewer-tab-pages" ${safeTab === 'pages' ? '' : 'hidden'}>
+      ${pagesPanelHtml}
+    </div>
+    <div id="viewer-panel-ocr" class="viewer-panel" role="tabpanel" aria-labelledby="viewer-tab-ocr" ${safeTab === 'ocr' ? '' : 'hidden'}>
+      ${ocrPanelHtml}
+    </div>
+  `;
+
+  const metaModal = document.createElement('div');
+  metaModal.className = 'modal-backdrop';
+  metaModal.hidden = true;
+  metaModal.dataset.el = 'viewer-meta';
+  metaModal.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="viewer-meta-title" data-testid="viewer-meta-sheet">
+      <div class="sheet__header">
+        <h2 class="sheet__title" id="viewer-meta-title">Editar documento</h2>
+        <button type="button" class="icon-btn" data-action="close-meta" aria-label="Fechar" data-testid="viewer-meta-close">
+          ${ICONS.close}
+        </button>
+      </div>
+      <div class="sheet__body">
+        <form class="field" data-form="rename" data-testid="viewer-meta-form">
+          <label class="field__label" for="doc-title-input">Título do documento</label>
+          <input
+            id="doc-title-input"
+            class="field__input"
+            type="text"
+            value="${escapeHtml(doc.title)}"
+            required
+            data-testid="doc-title-input"
+          >
+          <button type="submit" class="btn btn--primary btn--full" data-testid="viewer-meta-save">
+            ${ICONS.check}
+            <span>Salvar título</span>
+          </button>
+        </form>
+        <div class="field">
+          <label class="field__label" for="doc-folder-select">Pasta / Categoria</label>
+          <select id="doc-folder-select" class="field__select" data-testid="doc-folder-select">
+            ${folderOptionsHtml}
+          </select>
+        </div>
+        <p class="card__desc">
+          Atualizado em ${escapeHtml(formatDatePtBr(doc.updatedAt || doc.createdAt))} • ${pages.length} ${pages.length === 1 ? 'página' : 'páginas'}
+        </p>
+      </div>
+    </div>
+  `;
+
+  function openMetaModal() {
+    metaModal.hidden = false;
+    const input = metaModal.querySelector('#doc-title-input');
+    if (input) {
+      setTimeout(() => {
+        input.focus();
+        input.select();
+      }, 40);
+    }
+  }
+
+  function closeMetaModal() {
+    metaModal.hidden = true;
+  }
+
+  metaModal.addEventListener('click', (event) => {
+    if (event.target === metaModal || event.target.closest('[data-action="close-meta"]')) {
+      closeMetaModal();
+    }
+  });
+
+  const renameForm = metaModal.querySelector('[data-form="rename"]');
   if (renameForm) {
     renameForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const input = renameForm.querySelector('#doc-title-input');
       if (input && input.value.trim()) {
+        closeMetaModal();
         await onRename(doc.id, input.value.trim());
       }
     });
   }
 
-  const folderSelect = main.querySelector('#doc-folder-select');
+  const folderSelect = metaModal.querySelector('#doc-folder-select');
   if (folderSelect) {
     folderSelect.addEventListener('change', async (event) => {
       const value = event.target.value || null;
+      closeMetaModal();
       await onChangeFolder(doc.id, value);
     });
   }
@@ -434,7 +627,17 @@ export function renderDocumentViewer({
     if (!actionEl) return;
 
     const action = actionEl.dataset.action;
-    if (action === 'run-ocr') {
+    if (action === 'select-tab') {
+      onSelectViewerTab(actionEl.dataset.tab === 'ocr' ? 'ocr' : 'pages');
+    } else if (action === 'select-page') {
+      onSelectPage(Number(actionEl.dataset.pageIndex) || 0);
+    } else if (action === 'prev-page') {
+      onSelectPage(Math.max(0, safePageIndex - 1));
+    } else if (action === 'next-page') {
+      onSelectPage(Math.min(pages.length - 1, safePageIndex + 1));
+    } else if (action === 'pdf-quality') {
+      onChangePdfQuality(actionEl.dataset.quality === 'compact' ? 'compact' : 'high');
+    } else if (action === 'run-ocr') {
       const hasManualEdit = pages.some((p) => {
         const o = p.ocrData;
         return (
@@ -456,11 +659,11 @@ export function renderDocumentViewer({
     } else if (action === 'cancel-ocr') {
       await onCancelOcr();
     } else if (action === 'export-pdf-normal') {
-      await onExportPdf(doc.id, 'normal');
+      await onExportPdf(doc.id, 'normal', safeQuality);
     } else if (action === 'export-pdf-searchable') {
-      await onExportPdf(doc.id, 'searchable');
+      await onExportPdf(doc.id, 'searchable', safeQuality);
     } else if (action === 'ocr-then-pdf') {
-      await onRunOcrThenPdf(doc.id);
+      await onRunOcrThenPdf(doc.id, safeQuality);
     } else if (action === 'share-last-pdf') {
       // Chamada síncrona direta no clique (sem await antes) para preservar gesto no Safari iOS
       onShareLastPdf();
@@ -492,7 +695,7 @@ export function renderDocumentViewer({
   /** @type {Array<PinchZoomController>} */
   const zoomControllers = [];
 
-  fragment.append(header, main);
+  fragment.append(header, main, metaModal);
   return {
     fragment,
     mount() {

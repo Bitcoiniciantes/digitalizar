@@ -6,24 +6,41 @@
  *   (Tesseract, pdf-lib, fontkit, fflate), eliminando erro "Failed to fetch dynamically imported module" em modo avião
  */
 
-import { relaxedSimd, simd } from 'wasm-feature-detect';
+import { simd } from 'wasm-feature-detect';
 
 export const OFFLINE_CACHE_NAMES = {
   ENGINES: 'digitalizar-offline-engines',
-  MODELS: 'digitalizar-offline-models',
+  // v2: URL nova (/models/v2/) + cache novo invalidam o tessdata_fast da v1.0 preso no cache immutable.
+  MODELS: 'digitalizar-models-v2',
   FONTS: 'digitalizar-offline-fonts'
 };
 
+/** Cache de modelos da v1.0 (`tessdata_fast`); deve ser apagado para não ocupar cota no Safari iOS. */
+export const LEGACY_MODEL_CACHE_NAME = 'digitalizar-offline-models';
+
+/**
+ * Apaga o cache de modelos legado da v1.0, se existir (best-effort, nunca lança).
+ * Chamado ao verificar e ao preparar o cache offline.
+ * @returns {Promise<boolean>} true se havia cache legado removido
+ */
+export async function deleteLegacyModelCache() {
+  if (typeof caches === 'undefined') return false;
+  try {
+    return await caches.delete(LEGACY_MODEL_CACHE_NAME);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Seleciona a única variante single-thread LSTM do tesseract.js-core@7.0.0 compatível com este aparelho.
- * Espelha exatamente a lógica do getCore.js do Tesseract.js v7.
+ * Espelha exatamente a escolha em runtime do ocrEngine (corePath forçado terminando em .js):
+ * NUNCA o build `relaxedsimd`, que aborta com o modelo tessdata_best
+ * ("missing function: DotProductSSE"). Prefere `simd`; fallback para o core base.
  * @returns {Promise<string>}
  */
 export async function detectBestTesseractCoreUrl() {
   try {
-    if (await relaxedSimd()) {
-      return '/tesseract/tesseract-core-relaxedsimd-lstm.wasm.js';
-    }
     if (await simd()) {
       return '/tesseract/tesseract-core-simd-lstm.wasm.js';
     }
@@ -37,6 +54,10 @@ export async function detectBestTesseractCoreUrl() {
  * Consulta o estado atual do Service Worker e dos caches offline no navegador.
  */
 export async function getOfflineCacheStatus() {
+  // Limpa o cache de modelos v1 (tessdata_fast) antes de contar: ele não conta como "pronto" na v2
+  // e não deve continuar ocupando espaço no Safari iOS.
+  await deleteLegacyModelCache();
+
   const swSupported = typeof navigator !== 'undefined' && 'serviceWorker' in navigator;
   const cacheSupported = typeof caches !== 'undefined';
 
@@ -74,8 +95,8 @@ export async function getOfflineCacheStatus() {
           if (pathname.includes('/opencv/opencv.js')) hasOpenCV = true;
           if (pathname.includes('/tesseract/worker.min.js')) hasOcrWorker = true;
           if (pathname.includes('/tesseract/tesseract-core')) hasOcrCore = true;
-          if (pathname.includes('/models/por.traineddata')) hasPorModel = true;
-          if (pathname.includes('/models/eng.traineddata')) hasEngModel = true;
+          if (pathname.includes('/models/v2/por.traineddata')) hasPorModel = true;
+          if (pathname.includes('/models/v2/eng.traineddata')) hasEngModel = true;
           if (pathname.includes('/fonts/Roboto-Regular.ttf')) hasPdfFont = true;
           if (pathname.includes('/assets/lazy-pdflib')) hasLazyPdflib = true;
           if (pathname.includes('/assets/lazy-fontkit')) hasLazyFontkit = true;
@@ -145,7 +166,7 @@ async function waitForServiceWorkerReady(timeoutMs = 4000) {
  * - App Shell + manifest
  * - OpenCV 4.10 (9,90 MB)
  * - Tesseract Worker + apenas 1 variante WASM single-thread compatível com o celular (3,72 MB)
- * - Modelo Português (0,95 MB) e opcionalmente Inglês (1,87 MB)
+ * - Modelo Português (6,6 MB, tessdata_best) e opcionalmente Inglês (1,87 MB)
  * - Fonte Roboto-Regular.ttf (0,50 MB)
  * - Todos os chunks JS dinâmicos (lazy-tesseract, lazy-pdflib, lazy-fontkit, lazy-fflate) fixados
  *   diretamente no cache `digitalizar-offline-engines` para zero falha em Modo Avião real.
@@ -194,12 +215,14 @@ export async function prepareOfflineUsage(options = {}) {
     await ensureCached(engineCache, bestCoreUrl);
 
     const modelCache = await caches.open(OFFLINE_CACHE_NAMES.MODELS);
-    report(70, 'Baixando modelo de idioma Português (0,95 MB)...');
-    await ensureCached(modelCache, '/models/por.traineddata.gz');
+    // Apaga o cache legado da v1.0 (tessdata_fast) para liberar cota, principalmente no Safari iOS
+    await deleteLegacyModelCache();
+    report(70, 'Baixando modelo de idioma Português tessdata_best (6,6 MB)...');
+    await ensureCached(modelCache, '/models/v2/por.traineddata.gz');
 
     if (includeEnglish) {
       report(78, 'Baixando modelo opcional de Inglês (1,87 MB)...');
-      await ensureCached(modelCache, '/models/eng.traineddata.gz');
+      await ensureCached(modelCache, '/models/v2/eng.traineddata.gz');
     }
 
     const fontCache = await caches.open(OFFLINE_CACHE_NAMES.FONTS);
@@ -280,6 +303,7 @@ export async function ensureEnglishModelCached() {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return 'offline';
   if (typeof caches === 'undefined') return 'offline';
   const modelCache = await caches.open(OFFLINE_CACHE_NAMES.MODELS);
-  await ensureCached(modelCache, '/models/eng.traineddata.gz');
+  await deleteLegacyModelCache();
+  await ensureCached(modelCache, '/models/v2/eng.traineddata.gz');
   return 'cached';
 }

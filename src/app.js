@@ -104,6 +104,10 @@ const state = {
     needsOcrPrompt: false,
     lastPdf: null
   },
+  /** Aba ativa do Visualizador e página exibida (preservadas ao alternar entre abas). */
+  viewerTab: 'pages',
+  viewerPageIndex: 0,
+  pdfQuality: 'high',
   homeBusyMessage: '',
   documents: [],
   folders: [],
@@ -252,6 +256,9 @@ async function navigate(view, params = {}) {
   } else if (view === 'viewer' && params.docId) {
     state.ocrState = { running: false, percent: 0, statusText: '', error: '' };
     state.pdfState = { docId: params.docId, generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
+    state.viewerTab = 'pages';
+    state.viewerPageIndex = 0;
+    state.pdfQuality = 'high';
     const [bundle, folders] = await Promise.all([getDocumentWithPages(params.docId), listFolders()]);
     state.currentDocBundle = bundle;
     state.folders = folders;
@@ -351,7 +358,7 @@ async function handleCancelOcr() {
   await ocrRunner.cancel();
 }
 
-async function handleExportPdf(docId, mode) {
+async function handleExportPdf(docId, mode, quality = state.pdfQuality) {
   if (isBusyWithOtherDoc(docId)) {
     showToast(BUSY_OTHER_DOC_MSG);
     return;
@@ -361,6 +368,7 @@ async function handleExportPdf(docId, mode) {
   const job = beginBusyJob('pdf', docId);
 
   try {
+    const safeQuality = quality === 'compact' ? 'compact' : 'high';
     const bundle = await getDocumentWithPages(docId);
     if (!bundle || bundle.pages.length === 0) {
       showToast('Nenhuma página disponível para gerar PDF.');
@@ -384,7 +392,9 @@ async function handleExportPdf(docId, mode) {
     state.pdfState = {
       docId,
       generating: true,
-      message: mode === 'searchable' ? 'Gerando PDF pesquisável...' : 'Gerando PDF normal...',
+      message:
+        (mode === 'searchable' ? 'Gerando PDF pesquisável...' : 'Gerando PDF normal...') +
+        (safeQuality === 'compact' ? ' (modo compacto)' : ''),
       needsOcrPrompt: false,
       lastPdf: null
     };
@@ -393,6 +403,7 @@ async function handleExportPdf(docId, mode) {
     try {
       const generated = await generateDocumentPdfBlob(bundle, {
         mode,
+        quality: safeQuality,
         onProgress: ({ message }) => {
           if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId && state.pdfState.docId === docId) {
             state.pdfState.message = message;
@@ -441,16 +452,16 @@ async function handleExportPdf(docId, mode) {
   }
 }
 
-async function handleRunOcrThenPdf(docId) {
+async function handleRunOcrThenPdf(docId, quality = state.pdfQuality) {
   if (ocrStarting || pdfStarting || ocrRunner.isRunning || state.ocrState.running || state.pdfState.generating) return;
   state.pdfState.needsOcrPrompt = false;
   await handleRunOcr(docId);
   if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
     if (hasSearchableOcrData(state.currentDocBundle)) {
-      await handleExportPdf(docId, 'searchable');
+      await handleExportPdf(docId, 'searchable', quality);
     } else if (!state.ocrState.error) {
       showToast('OCR concluído sem palavras detectadas. Gerando PDF normal.');
-      await handleExportPdf(docId, 'normal');
+      await handleExportPdf(docId, 'normal', quality);
     }
   }
 }
@@ -793,6 +804,9 @@ function render() {
         ocrLang: state.ocrLang,
         ocrState: state.ocrState,
         pdfState: state.pdfState,
+        viewerTab: state.viewerTab,
+        activePageIndex: state.viewerPageIndex,
+        pdfQuality: state.pdfQuality,
         urlRegistry,
         onBack: () => navigate('home'),
         onEditPages: async (docId) => {
@@ -836,6 +850,18 @@ function render() {
         },
         onExportPdf: handleExportPdf,
         onRunOcrThenPdf: handleRunOcrThenPdf,
+        onSelectViewerTab: (tab) => {
+          state.viewerTab = tab === 'ocr' ? 'ocr' : 'pages';
+          render();
+        },
+        onSelectPage: (index) => {
+          state.viewerPageIndex = Math.max(0, Number(index) || 0);
+          render();
+        },
+        onChangePdfQuality: (quality) => {
+          state.pdfQuality = quality === 'compact' ? 'compact' : 'high';
+          render();
+        },
         onShareLastPdf: handleShareLastPdf,
         onDownloadLastPdf: handleDownloadLastPdf,
         onOpenLastPdf: handleOpenLastPdf,

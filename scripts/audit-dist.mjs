@@ -64,6 +64,18 @@ for (const file of distFiles) {
   );
 }
 
+// 2b. Modelo por deve ser tessdata_best (>= 4 MiB gz) em models/v2 e continuar < 25 MiB;
+// o diretório v2 versionado invalida o cache immutable/CacheFirst da v1.0 (tessdata_fast na URL antiga).
+const porModelPath = path.join(DIST_DIR, 'models', 'v2', 'por.traineddata.gz');
+assert.ok(fs.existsSync(porModelPath), 'dist/models/v2/por.traineddata.gz ausente!');
+assert.ok(
+  !fs.existsSync(path.join(DIST_DIR, 'models', 'por.traineddata.gz')),
+  'dist/models/por.traineddata.gz (raiz legada v1) não deve existir; modelos ficam em models/v2/.'
+);
+const porModelSize = fs.statSync(porModelPath).size;
+assert.ok(porModelSize >= 4 * 1024 * 1024, `por.traineddata.gz parece tessdata_fast (${porModelSize} bytes); esperado tessdata_best.`);
+console.log(`[audit] models/v2/por.traineddata.gz (tessdata_best) = ${porModelSize} bytes (${(porModelSize / 1024 / 1024).toFixed(2)} MiB)`);
+
 // 3. Audita dist/sw.js (globIgnores e tamanho real do precache inicial < 1 MiB)
 const swPath = path.join(DIST_DIR, 'sw.js');
 assert.ok(fs.existsSync(swPath), 'dist/sw.js ausente!');

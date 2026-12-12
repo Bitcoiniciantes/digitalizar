@@ -41,10 +41,10 @@ export function hasSearchableOcrData(docBundle) {
  *   onProgress?: (info: { current: number, total: number, message: string }) => void
  * }} options
  */
-export async function generateDocumentPdfBlob(docBundle, { mode = 'normal', onProgress } = {}) {
-  const result = await buildPdfBytes(docBundle, { mode, onProgress });
+export async function generateDocumentPdfBlob(docBundle, { mode = 'normal', quality = 'high', onProgress } = {}) {
+  const result = await buildPdfBytes(docBundle, { mode, quality, onProgress });
   const blob = new Blob([result.bytes], { type: 'application/pdf' });
-  const suffix = mode === 'searchable' ? '_pesquisavel' : '';
+  const suffix = (mode === 'searchable' ? '_pesquisavel' : '') + (quality === 'compact' ? '_compacto' : '');
   const filename = sanitizePdfFilename(docBundle?.document?.title, suffix);
 
   return {
@@ -54,6 +54,7 @@ export async function generateDocumentPdfBlob(docBundle, { mode = 'normal', onPr
     pageCount: result.pageCount,
     searchablePagesCount: result.searchablePagesCount,
     totalWordsEmbedded: result.totalWordsEmbedded,
+    quality,
     mode
   };
 }

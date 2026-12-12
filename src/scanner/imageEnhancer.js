@@ -319,3 +319,63 @@ export async function enhanceDocumentPage(originalBlob, options = {}) {
     options.maxPreviewDimension ? { maxDimension: options.maxPreviewDimension } : undefined
   );
 }
+
+/** Filtros que binarizam/endurecem a imagem e podem apagar cedilhas e acentos no OCR. */
+const OCR_GRAYSCALE_FILTERS = new Set(['bw', 'high_contrast', 'high-contrast', 'optimized', 'document']);
+
+export function shouldUseGrayscaleForOcr(filterId) {
+  return OCR_GRAYSCALE_FILTERS.has(filterId || 'optimized');
+}
+
+/**
+ * Converte um Mat já retificado em tons de cinza suave com EXATAMENTE targetW x targetH
+ * (mesmas dimensões do processedBlob) e retorna Mat 1 canal rastreado no scope.
+ * @param {any} cv
+ * @param {any} warpedMat
+ * @param {ReturnType<typeof createMatScope>} scope
+ * @param {number} targetW
+ * @param {number} targetH
+ */
+export function buildOcrGrayMat(cv, warpedMat, scope, targetW, targetH) {
+  const gray = scope.track(new cv.Mat());
+  cv.cvtColor(warpedMat, gray, cv.COLOR_RGBA2GRAY);
+  if (targetW > 0 && targetH > 0 && (gray.cols !== targetW || gray.rows !== targetH)) {
+    const resized = scope.track(new cv.Mat());
+    cv.resize(gray, resized, new cv.Size(targetW, targetH), 0, 0, cv.INTER_AREA);
+    scope.release(gray);
+    return resized;
+  }
+  return gray;
+}
+
+/**
+ * Gera em memória (sem persistir) a versão em tons de cinza suave da página para o OCR,
+ * a partir de originalBlob + corners + rotation, com as mesmas dimensões do processedBlob.
+ * @param {Blob} originalBlob
+ * @param {{ corners?: Array<{x:number,y:number}>|null, rotation?: number, width?: number, height?: number }} options
+ * @returns {Promise<Blob>}
+ */
+export async function renderOcrGrayscaleBlob(originalBlob, options = {}) {
+  const cv = await loadOpenCV();
+  const corners = options.corners && options.corners.length === 4 ? options.corners : getDefaultCorners(0);
+  const rotation = Number(options.rotation) || 0;
+
+  return withBlobCanvas(originalBlob, async (srcCanvas) => {
+    const scope = createMatScope();
+    const outCanvas = document.createElement('canvas');
+    try {
+      const srcMat = scope.track(cv.imread(srcCanvas));
+      const warpedMat = warpAndRotateMat(cv, srcMat, corners, rotation, scope);
+      scope.release(srcMat);
+      const grayMat = buildOcrGrayMat(cv, warpedMat, scope, Number(options.width) || 0, Number(options.height) || 0);
+      scope.release(warpedMat);
+      outCanvas.width = grayMat.cols;
+      outCanvas.height = grayMat.rows;
+      cv.imshow(outCanvas, grayMat);
+      return await canvasToBlob(outCanvas, 'image/jpeg', 0.92);
+    } finally {
+      scope.dispose();
+      releaseCanvas(outCanvas);
+    }
+  });
+}

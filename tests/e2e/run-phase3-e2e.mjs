@@ -47,8 +47,8 @@ async function run() {
     'tesseract/tesseract-core-lstm.wasm.js',
     'tesseract/tesseract-core-simd-lstm.wasm.js',
     'tesseract/tesseract-core-relaxedsimd-lstm.wasm.js',
-    'models/por.traineddata.gz',
-    'models/eng.traineddata.gz'
+    'models/v2/por.traineddata.gz',
+    'models/v2/eng.traineddata.gz'
   ];
 
   for (const rel of expectedFiles) {
@@ -194,6 +194,8 @@ async function run() {
 
     await page.reload({ waitUntil: 'networkidle' });
     await page.click('[data-testid="doc-card"]');
+    // v1.1: OCR fica na aba "Texto OCR" (a imagem da página abre primeiro, na aba "Páginas")
+    await page.click('[data-testid="viewer-tab-ocr"]');
     await page.waitForSelector('[data-testid="btn-run-ocr"]');
 
     // 4. Executa OCR sequencial 100% local (rede externa bloqueada)
@@ -207,9 +209,9 @@ async function run() {
       localRequests.filter((u) => u.includes('/tesseract/tesseract-core') && u.endsWith('-lstm.wasm.js'))
     );
     assert.equal(wasmCoresFetched.size, 1, `Esperava apenas 1 core WASM single-thread, baixou: ${[...wasmCoresFetched].join(', ')}`);
-    assert.ok(localRequests.some((u) => u.includes('/models/por.traineddata.gz')), 'por.traineddata.gz local não foi usado');
+    assert.ok(localRequests.some((u) => u.includes('/models/v2/por.traineddata.gz')), 'por.traineddata.gz local não foi usado');
     assert.equal(
-      localRequests.some((u) => u.includes('/models/eng.traineddata.gz')),
+      localRequests.some((u) => u.includes('/models/v2/eng.traineddata.gz')),
       false,
       'eng.traineddata.gz não deveria ser baixado quando idioma é apenas por'
     );
@@ -308,8 +310,8 @@ async function run() {
     assert.ok(cacheAudit.includes('/tesseract/worker.min.js'), 'Cache offline deve conter /tesseract/worker.min.js');
     const cachedWasmCores = cacheAudit.filter((p) => p.startsWith('/tesseract/tesseract-core'));
     assert.equal(cachedWasmCores.length, 1, `Cache offline deve conter apenas 1 core WASM, achou: ${cachedWasmCores.join(', ')}`);
-    assert.ok(cacheAudit.includes('/models/por.traineddata.gz'), 'Cache offline deve conter por.traineddata.gz');
-    assert.equal(cacheAudit.includes('/models/eng.traineddata.gz'), false, 'Cache offline não deve baixar eng quando desativado');
+    assert.ok(cacheAudit.includes('/models/v2/por.traineddata.gz'), 'Cache offline deve conter por.traineddata.gz');
+    assert.equal(cacheAudit.includes('/models/v2/eng.traineddata.gz'), false, 'Cache offline não deve baixar eng quando desativado');
 
     // Alterna para por+eng nas Configurações
     await page.click('[data-testid="ocr-lang-por-eng"]');

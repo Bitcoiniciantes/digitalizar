@@ -8,7 +8,13 @@
  * - Compatibilidade de imagem: suporta JPEG/PNG diretamente e converte WebP/outros para JPEG via canvas
  */
 
-import { canvasToBlob, decodeImageWithExif, DEFAULT_JPEG_QUALITY, releaseCanvas } from '../utils/imageUtils.js';
+import {
+  canvasToBlob,
+  computeBoundedSize,
+  decodeImageWithExif,
+  DEFAULT_JPEG_QUALITY,
+  releaseCanvas
+} from '../utils/imageUtils.js';
 import { translateErrorPtBr } from '../utils/fileUtils.js';
 
 export const A4_WIDTH_PT = 595.28;
@@ -153,6 +159,46 @@ export async function ensureSupportedPdfImage(input) {
   }
 }
 
+export const PDF_QUALITY = { HIGH: 'high', COMPACT: 'compact' };
+export const COMPACT_MAX_DIMENSION = 1400;
+export const COMPACT_JPEG_QUALITY = 0.68;
+
+/**
+ * Reduz a imagem para o modo Compacto (máx. 1400px no lado maior, JPEG 0.68).
+ * Retorna também as dimensões originais decodificadas, usadas para manter a proporção da página
+ * e o alinhamento da camada invisível (as coordenadas do OCR são proporcionais, não absolutas).
+ * @param {Blob} input
+ * @returns {Promise<{ bytes: Uint8Array, format: 'jpeg', width: number, height: number, sourceWidth: number, sourceHeight: number }>}
+ */
+export async function compactPdfImage(input) {
+  if (typeof document === 'undefined') {
+    throw new Error('Compactação de imagem requer ambiente de navegador.');
+  }
+  const decoded = await decodeImageWithExif(input);
+  const canvas = document.createElement('canvas');
+  try {
+    const { width, height } = computeBoundedSize(decoded.width, decoded.height, COMPACT_MAX_DIMENSION);
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(decoded.source, 0, 0, width, height);
+    const jpegBlob = await canvasToBlob(canvas, 'image/jpeg', COMPACT_JPEG_QUALITY);
+    return {
+      bytes: new Uint8Array(await jpegBlob.arrayBuffer()),
+      format: 'jpeg',
+      width,
+      height,
+      sourceWidth: decoded.width,
+      sourceHeight: decoded.height
+    };
+  } finally {
+    decoded.release();
+    releaseCanvas(canvas);
+  }
+}
+
 /**
  * Carrega Roboto-Regular.ttf sob demanda da própria origem (/fonts/Roboto-Regular.ttf).
  * @param {Uint8Array|ArrayBuffer} [overrideBytes]
@@ -229,6 +275,8 @@ function prepareOrderedWords(words) {
  * }} docBundle
  * @param {{
  *   mode?: 'normal'|'searchable',
+ *   quality?: 'high'|'compact',
+ *   imageCompressor?: (blob: Blob|Uint8Array) => Promise<{ bytes: Uint8Array, format: 'jpeg'|'png', sourceWidth?: number, sourceHeight?: number }>,
  *   subset?: boolean,
  *   fontBytes?: Uint8Array|ArrayBuffer,
  *   onProgress?: (info: { current: number, total: number, message: string }) => void
@@ -236,6 +284,8 @@ function prepareOrderedWords(words) {
  */
 export async function buildPdfBytes(docBundle, options = {}) {
   const mode = options.mode === 'searchable' ? 'searchable' : 'normal';
+  const quality = options.quality === PDF_QUALITY.COMPACT ? PDF_QUALITY.COMPACT : PDF_QUALITY.HIGH;
+  const imageCompressor = typeof options.imageCompressor === 'function' ? options.imageCompressor : compactPdfImage;
   const subset = options.subset !== undefined ? Boolean(options.subset) : DEFAULT_FONT_SUBSET;
   const onProgress = options.onProgress;
   const pages = Array.isArray(docBundle?.pages) ? docBundle.pages : [];
@@ -311,11 +361,26 @@ export async function buildPdfBytes(docBundle, options = {}) {
     const sourceImage = pageData.processedBlob || pageData.originalBlob;
     if (!sourceImage) continue;
 
-    const { bytes: imgBytes, format } = await ensureSupportedPdfImage(sourceImage);
+    let imgBytes;
+    let format;
+    let layoutW = 0;
+    let layoutH = 0;
+    if (quality === PDF_QUALITY.COMPACT) {
+      const compact = await imageCompressor(sourceImage);
+      imgBytes = compact.bytes;
+      format = compact.format;
+      layoutW = compact.sourceWidth || 0;
+      layoutH = compact.sourceHeight || 0;
+    } else {
+      ({ bytes: imgBytes, format } = await ensureSupportedPdfImage(sourceImage));
+    }
     const embeddedImage = format === 'png' ? await pdfDoc.embedPng(imgBytes) : await pdfDoc.embedJpg(imgBytes);
 
     // Dimensão dinâmica real da página (D3): largura A4 (595.28 pt) e altura proporcional à imagem
-    const { widthPt, heightPt } = computeDynamicPageSize(embeddedImage.width, embeddedImage.height);
+    const { widthPt, heightPt } = computeDynamicPageSize(
+      layoutW > 0 ? layoutW : embeddedImage.width,
+      layoutH > 0 ? layoutH : embeddedImage.height
+    );
     const pdfPage = pdfDoc.addPage([widthPt, heightPt]);
 
     // 1. Imagem otimizada como fundo em tela cheia da página

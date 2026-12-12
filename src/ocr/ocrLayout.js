@@ -37,6 +37,15 @@ export function sanitizeBbox(bbox, imgWidth, imgHeight) {
 }
 
 /**
+ * Junta palavras quebradas por hífen no fim da linha ("palavra-\ncontinua" -> "palavracontinua"),
+ * apenas no texto corrido (cópia/busca). Nunca altera words/bbox usados no PDF pesquisável.
+ * @param {string} text
+ */
+export function joinHyphenatedLines(text) {
+  return String(text ?? '').replace(/(\p{L})-[ \t]*\r?\n[ \t]*(\p{Ll})/gu, '$1$2');
+}
+
+/**
  * Extrai estrutura normalizada de linhas, palavras e bboxes a partir da resposta do Tesseract.js v7.
  *
  * @param {{
@@ -112,7 +121,7 @@ export function normalizeTesseractResult(tesseractData, { lang = 'por', imageWid
     .replace(/[ \t]+\n/g, '\n')
     .trim();
 
-  const finalText = rawText || lines.map((l) => l.text).join('\n').trim();
+  const finalText = joinHyphenatedLines(rawText || lines.map((l) => l.text).join('\n').trim());
   const avgConfidence = Number.isFinite(Number(tesseractData?.confidence))
     ? Math.max(0, Math.min(100, Math.round(Number(tesseractData.confidence))))
     : words.length > 0

@@ -101,7 +101,7 @@ export default defineConfig({
             urlPattern: ({ url }) => url.pathname.startsWith('/models/'),
             handler: 'CacheFirst',
             options: {
-              cacheName: 'digitalizar-offline-models',
+              cacheName: 'digitalizar-models-v2',
               matchOptions: {
                 ignoreVary: true
               },

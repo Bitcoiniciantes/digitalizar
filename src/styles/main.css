@@ -813,6 +813,10 @@ select:focus-visible {
   padding-top: calc(20px + var(--safe-top));
 }
 
+.modal-backdrop[hidden] {
+  display: none;
+}
+
 .sheet {
   width: 100%;
   max-height: calc(100dvh - 24px - var(--safe-top));
@@ -932,6 +936,103 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Visualizador em abas (v1.1) */
+.viewer-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.viewer-panel[hidden] {
+  display: none;
+}
+
+.viewer-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 9;
+}
+
+.viewer-tabs .segmented__btn {
+  font-size: 0.9rem;
+}
+
+.page-viewer-card {
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.page-viewer__nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.page-viewer__counter {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.page-thumbs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px;
+  border-top: 1px solid var(--border);
+  scroll-snap-type: x proximity;
+}
+
+.page-thumbs__btn {
+  position: relative;
+  flex: 0 0 auto;
+  width: 64px;
+  height: 84px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #000;
+  border: 2px solid var(--border);
+  scroll-snap-align: start;
+}
+
+.page-thumbs__btn--active {
+  border-color: var(--accent-strong);
+  box-shadow: 0 0 0 2px var(--accent-bg);
+}
+
+.page-thumbs__img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.page-thumbs__num {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: rgba(11, 15, 20, 0.85);
+  color: var(--text);
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.pdf-quality .segmented__btn {
+  font-size: 0.82rem;
+  padding: 0 6px;
 }
 
 .page-preview-card {
@@ -1454,15 +1555,21 @@ select:focus-visible {
 
 .ocr-textarea {
   width: 100%;
-  min-height: 132px;
-  padding: 12px;
+  min-height: 280px;
+  padding: 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-strong);
   background: var(--bg);
   color: var(--text);
-  font-size: 0.94rem;
-  line-height: 1.5;
+  font-size: 1rem;
+  line-height: 1.6;
   resize: vertical;
+}
+
+@media (min-height: 820px) {
+  .ocr-textarea {
+    min-height: 340px;
+  }
 }
 
 .ocr-page-block {

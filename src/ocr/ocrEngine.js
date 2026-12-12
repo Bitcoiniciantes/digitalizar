@@ -10,13 +10,15 @@
 import { decodeImageWithExif } from '../utils/imageUtils.js';
 import { translateErrorPtBr } from '../utils/fileUtils.js';
 import { normalizeTesseractResult } from './ocrLayout.js';
+import { renderOcrGrayscaleBlob, shouldUseGrayscaleForOcr } from '../scanner/imageEnhancer.js';
+import { simd } from 'wasm-feature-detect';
 
 export const OCR_LANGUAGES = {
   POR: 'por',
   POR_ENG: 'por+eng'
 };
 
-const WATCHDOG_TIMEOUT_MS = 35000;
+const WATCHDOG_TIMEOUT_MS = 60000; // modelo tessdata_best é mais lento em celulares
 
 const ocrWorkerStats = {
   spawned: 0,
@@ -60,7 +62,7 @@ function translateOcrStatus(status, pageNum, totalPages) {
 }
 
 /**
- * Resolve URLs absolutas same-origin para worker, core WASM e modelos tessdata_fast.
+ * Resolve URLs absolutas same-origin para worker, core WASM e modelos tessdata_best (por) e tessdata_fast (eng).
  * Impede qualquer fallback silencioso para CDNs externas.
  */
 export function getLocalTesseractPaths(origin = typeof window !== 'undefined' ? window.location.origin : '') {
@@ -68,8 +70,23 @@ export function getLocalTesseractPaths(origin = typeof window !== 'undefined' ? 
   return {
     workerPath: `${base}/tesseract/worker.min.js`,
     corePath: `${base}/tesseract`,
-    langPath: `${base}/models`
+    langPath: `${base}/models/v2`
   };
+}
+
+/**
+ * Escolhe o arquivo do core WASM (terminar em `.js` força exatamente variantes no getCore do Tesseract.js).
+ * NUNCA usa o build `relaxedsimd`: com o modelo tessdata_best ele aborta com
+ * "missing function: _ZN9tesseract13DotProductSSEEPKfS1_i" (verificado em Chromium).
+ * Usa `simd` quando disponível (Safari 16.4+/Chrome atuais) e o core base nos demais casos.
+ * @param {string} coreDir diretório same-origin dos cores (ex.: `${origin}/tesseract`)
+ * @param {{ simdSupported?: boolean }} [opts]
+ */
+export function getTesseractCorePath(coreDir, { simdSupported = false } = {}) {
+  const clean = String(coreDir || '').replace(/\/$/, '');
+  return simdSupported
+    ? `${clean}/tesseract-core-simd-lstm.wasm.js`
+    : `${clean}/tesseract-core-lstm.wasm.js`;
 }
 
 /**
@@ -223,6 +240,15 @@ export class OcrRunner {
       if (this.cancelled) throw new Error('OCR_CANCELLED');
 
       const paths = getLocalTesseractPaths();
+      // Força core simd/base (nunca relaxedsimd, incompatível com tessdata_best) via caminho terminado em .js
+      let simdSupported = false;
+      try {
+        simdSupported = await simd();
+      } catch {
+        simdSupported = false;
+      }
+      paths.corePath = getTesseractCorePath(paths.corePath, { simdSupported });
+      if (this.cancelled) throw new Error('OCR_CANCELLED');
       let workerInitError = null;
 
       const workerPromise = createWorker(safeLang, OEM.LSTM_ONLY, {
@@ -292,8 +318,24 @@ export class OcrRunner {
 
         const dims = await resolveBlobDimensions(blob, page.width || 0, page.height || 0);
 
+        // Entrada em tons de cinza suave (em memória, não persistida) para filtros agressivos:
+        // mesmas dimensões do processedBlob => bbox continuam alinhados 1:1 no PDF pesquisavel.
+        let ocrInput = blob;
+        if (page.originalBlob && dims.width > 0 && dims.height > 0 && shouldUseGrayscaleForOcr(page.filter)) {
+          try {
+            ocrInput = await renderOcrGrayscaleBlob(page.originalBlob, {
+              corners: page.corners,
+              rotation: page.rotation,
+              width: dims.width,
+              height: dims.height
+            });
+          } catch {
+            ocrInput = blob;
+          }
+        }
+
         // API Tesseract.js v7: solicitar explicitamente { text: true, blocks: true } para obter palavras, linhas e bbox!
-        const recognizePromise = worker.recognize(blob, {}, { text: true, blocks: true });
+        const recognizePromise = worker.recognize(ocrInput, {}, { text: true, blocks: true });
         const { data } = await Promise.race([recognizePromise, abortPromise]);
 
         if (this.cancelled) throw new Error('OCR_CANCELLED');
