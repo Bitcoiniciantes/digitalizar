@@ -228,64 +228,127 @@ export async function updateDocument(documentId, patch) {
 }
 
 /**
+ * Materializa um Blob lido do IndexedDB em um Blob NOVO em RAM a partir dos bytes.
+ * Regravar em `put()` um handle de Blob vindo do IDB pode abortar a transação no
+ * WebKit/Safari (handle de disco descartado): chamar SEMPRE antes de abrir a
+ * transação `readwrite`, nunca dentro dela.
+ * @param {Blob|null|undefined} blob
+ * @returns {Promise<Blob|null>}
+ */
+export async function materializeBlobForStorage(blob) {
+  if (!blob) return null;
+  if (!(blob instanceof Blob)) return blob;
+  const bytes = await blob.arrayBuffer();
+  return new Blob([bytes], { type: blob.type || 'image/jpeg' });
+}
+
+/**
  * Atualiza o campo ocrData de uma ou várias páginas de um documento e reindexa
  * automaticamente `ocrFullText` e `ocrNormalizedText` no documento para busca local.
+ *
+ * Estrutura anti-TransactionInactiveError (Safari iOS):
+ * 1. TODA a preparação (leituras readonly + materialização dos Blobs em RAM) ocorre
+ *    ANTES de abrir a transação `readwrite` — zero `await` com transação aberta;
+ * 2. na escrita, os handlers de conclusão são anexados e todos os `put()` são
+ *    emitidos sincronamente, sem nenhum `await` entre criar a tx e gravar;
+ * 3. abortos de leitura/escrita do WebKit tentam UMA vez de novo do zero.
  *
  * @param {string} documentId
  * @param {Map<string, object>|Record<string, object>} pageOcrEntries
  */
 export async function savePagesOcr(documentId, pageOcrEntries) {
-  const db = await openDatabase();
   const entriesMap =
     pageOcrEntries instanceof Map ? pageOcrEntries : new Map(Object.entries(pageOcrEntries || {}));
 
-  const tx = db.transaction([STORES.DOCUMENTS, STORES.PAGES], 'readwrite');
-  const docStore = tx.objectStore(STORES.DOCUMENTS);
-  const pageStore = tx.objectStore(STORES.PAGES);
-  const pageIndex = pageStore.index('documentId');
+  let lastError = null;
 
-  const doc = await reqToPromise(docStore.get(documentId));
-  if (!doc) {
-    throw new Error(`Documento não encontrado: ${documentId}`);
-  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const db = await openDatabase();
 
-  const rawPages = await reqToPromise(pageIndex.getAll(documentId));
-  const now = Date.now();
-  const pageMap = new Map();
+      // PREP (antes de qualquer readwrite): emite as duas leituras antes do primeiro await
+      const readTx = db.transaction([STORES.DOCUMENTS, STORES.PAGES], 'readonly');
+      const docPromise = reqToPromise(readTx.objectStore(STORES.DOCUMENTS).get(documentId));
+      const pagesPromise = reqToPromise(
+        readTx.objectStore(STORES.PAGES).index('documentId').getAll(documentId)
+      );
+      const [doc, rawPages] = await Promise.all([docPromise, pagesPromise]);
 
-  for (const page of rawPages) {
-    const incoming = entriesMap.get(page.id);
-    const nextPage = incoming
-      ? { ...page, ocrData: incoming, updatedAt: now }
-      : page;
-    if (incoming) {
-      pageStore.put(nextPage);
+      if (!doc) {
+        throw new Error(`Documento não encontrado: ${documentId}`);
+      }
+
+      const now = Date.now();
+      const pageMap = new Map();
+      const preparedPages = [];
+
+      for (const page of rawPages) {
+        const incoming = entriesMap.get(page.id);
+        if (!incoming) {
+          pageMap.set(page.id, page);
+          continue;
+        }
+        // Materializa em RAM apenas os Blobs que serão regravados (página alterada)
+        const ramPage = {
+          ...page,
+          originalBlob: await materializeBlobForStorage(page.originalBlob),
+          processedBlob: await materializeBlobForStorage(page.processedBlob),
+          thumbnailBlob: await materializeBlobForStorage(page.thumbnailBlob),
+          ocrData: incoming,
+          updatedAt: now
+        };
+        preparedPages.push(ramPage);
+        pageMap.set(ramPage.id, ramPage);
+      }
+
+      // Ordena conforme pageOrder para manter texto agregado na ordem real das páginas
+      const orderedPages = [];
+      for (const pid of doc.pageOrder || []) {
+        const found = pageMap.get(pid);
+        if (found) {
+          orderedPages.push(found);
+          pageMap.delete(pid);
+        }
+      }
+      for (const remaining of pageMap.values()) orderedPages.push(remaining);
+
+      const ocrFullText = buildDocumentOcrText(orderedPages);
+      const updatedDoc = {
+        ...doc,
+        thumbnailBlob: await materializeBlobForStorage(doc.thumbnailBlob),
+        ocrFullText,
+        ocrNormalizedText: normalizeForSearch(ocrFullText),
+        updatedAt: now
+      };
+
+      // ESCRITA: handlers anexados primeiro e ZERO await entre abrir a tx e os puts
+      const tx = db.transaction([STORES.DOCUMENTS, STORES.PAGES], 'readwrite');
+      const done = txDone(tx);
+      const docStore = tx.objectStore(STORES.DOCUMENTS);
+      const pageStore = tx.objectStore(STORES.PAGES);
+      docStore.put(updatedDoc);
+      for (const preparedPage of preparedPages) {
+        pageStore.put(preparedPage);
+      }
+      await done;
+
+      return { document: updatedDoc, pages: orderedPages };
+    } catch (error) {
+      lastError = error;
+      const name = String(error?.name || '');
+      const detail = `${name} ${error?.message || ''}`;
+      const isQuota =
+        name === 'QuotaExceededError' || /Armazenamento cheio|QuotaExceededError/i.test(detail);
+      const isRetryable =
+        /TransactionInactiveError|AbortError|UnknownError|NotFoundError|Code=8|IndexedDB|transação/i.test(
+          detail
+        );
+      if (attempt === 1 || isQuota || !isRetryable) throw error;
+      // Abort da transação no WebKit: reprepara do zero (releitura + rematerialização) uma vez
     }
-    pageMap.set(nextPage.id, nextPage);
   }
 
-  // Ordena conforme pageOrder para manter texto agregado na ordem real das páginas
-  const orderedPages = [];
-  for (const pid of doc.pageOrder || []) {
-    const found = pageMap.get(pid);
-    if (found) {
-      orderedPages.push(found);
-      pageMap.delete(pid);
-    }
-  }
-  for (const remaining of pageMap.values()) orderedPages.push(remaining);
-
-  const ocrFullText = buildDocumentOcrText(orderedPages);
-  const updatedDoc = {
-    ...doc,
-    ocrFullText,
-    ocrNormalizedText: normalizeForSearch(ocrFullText),
-    updatedAt: now
-  };
-
-  docStore.put(updatedDoc);
-  await txDone(tx);
-  return { document: updatedDoc, pages: orderedPages };
+  throw lastError || new Error('Erro ao salvar o texto reconhecido no armazenamento local.');
 }
 
 /**

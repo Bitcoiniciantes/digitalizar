@@ -99,7 +99,17 @@ function normalizeIdbError(err, fallbackMsg) {
     quotaErr.name = 'QuotaExceededError';
     return quotaErr;
   }
-  return err || new Error(fallbackMsg);
+  if (!err) return new Error(fallbackMsg);
+
+  // NUNCA esconder o motivo real do WebKit (ex.: TransactionInactiveError no Safari):
+  // preserva name/message/code originais embutidos na mensagem exibida.
+  const name = String(err.name || 'Error');
+  const message = String(err.message || err || '').trim();
+  if (!message) return new Error(`${fallbackMsg.replace(/\.$/, '')} (${name})`);
+  const wrapped = new Error(`${fallbackMsg.replace(/\.$/, '')} (${name}: ${message})`);
+  wrapped.name = name;
+  if (err.code !== undefined) wrapped.code = err.code;
+  return wrapped;
 }
 
 /**
@@ -111,7 +121,8 @@ function normalizeIdbError(err, fallbackMsg) {
 export function reqToPromise(request) {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(normalizeIdbError(request.error, 'Erro na operação IndexedDB.'));
+    request.onerror = (event) =>
+      reject(normalizeIdbError(event?.target?.error || request.error, 'Erro na operação IndexedDB.'));
   });
 }
 
@@ -123,8 +134,11 @@ export function reqToPromise(request) {
 export function txDone(tx) {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(normalizeIdbError(tx.error, 'Erro na transação IndexedDB.'));
-    tx.onabort = () => reject(normalizeIdbError(tx.error, 'Transação IndexedDB cancelada.'));
+    // No Safari, tx.error pode vir nulo no abort: o erro real está em event.target.error
+    tx.onerror = (event) =>
+      reject(normalizeIdbError(event?.target?.error || tx.error, 'Erro na transação IndexedDB.'));
+    tx.onabort = (event) =>
+      reject(normalizeIdbError(event?.target?.error || tx.error, 'Transação IndexedDB cancelada.'));
   });
 }
 

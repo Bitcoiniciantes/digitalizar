@@ -125,6 +125,46 @@ export function isImageReadError(error) {
   );
 }
 
+const STORAGE_ERROR_NAMES = new Set([
+  'TransactionInactiveError',
+  'AbortError',
+  'UnknownError',
+  'QuotaExceededError',
+  'NS_ERROR_DOM_QUOTA_REACHED'
+]);
+
+/**
+ * Erros de IndexedDB/armazenamento local vindos do salvamento incremental do OCR
+ * (ex.: `savePagesOcr`). NUNCA são falha de modelo de idioma.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isIndexedDbError(error) {
+  const name = typeof error === 'object' && error !== null ? String(error.name || '') : '';
+  const msg = typeof error === 'string' ? error : String(error?.message || error || '');
+  return (
+    STORAGE_ERROR_NAMES.has(name) ||
+    /IndexedDB|TransactionInactiveError|AbortError|UnknownError|QuotaExceededError/.test(msg)
+  );
+}
+
+/**
+ * Extrai o código técnico curto (TransactionInactiveError, AbortError...) para exibir
+ * entre parênteses na mensagem amigável, sem despejar o erro cru do WebKit.
+ * @param {unknown} error
+ * @returns {string}
+ */
+export function extractStorageErrorCode(error) {
+  const name = typeof error === 'object' && error !== null ? String(error.name || '') : '';
+  if (STORAGE_ERROR_NAMES.has(name)) return name;
+  const msg = typeof error === 'string' ? error : String(error?.message || error || '');
+  const named = msg.match(/\b(TransactionInactiveError|AbortError|UnknownError|QuotaExceededError)\b/);
+  if (named) return named[1];
+  const wrapped = msg.match(/\(([^:()]+):/);
+  if (wrapped && /^[A-Za-z0-9_.]+$/.test(wrapped[1].trim())) return wrapped[1].trim();
+  return 'IndexedDB';
+}
+
 /**
  * Materializa os bytes de um Blob em RAM. A partir daqui nada toca o Blob do
  * IndexedDB: o tesseract.js recebe Uint8Array (loadImage retorna `new Uint8Array(data)`
@@ -474,6 +514,14 @@ export class OcrRunner {
       const translated = translateErrorPtBr(error, '');
       if (translated.startsWith('Recursos offline ausentes') || translated.startsWith('Armazenamento cheio')) {
         throw new Error(translated);
+      }
+      if (isIndexedDbError(error)) {
+        // Falha ao salvar/ler no armazenamento local — nunca culpar o modelo de idioma
+        const storageErr = new Error(
+          `Falha ao salvar ou ler o documento no armazenamento local (${extractStorageErrorCode(error)}). Toque em "Tentar novamente".`
+        );
+        storageErr.code = 'OCR_STORAGE_FAILED';
+        throw storageErr;
       }
       throw new Error(
         `Não foi possível concluir o OCR local (${msg}). Verifique se o modelo de idioma já está em cache.`

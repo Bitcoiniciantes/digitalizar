@@ -345,7 +345,13 @@ async function handleRunOcr(docId, { replaceEdited = false } = {}) {
         running: false,
         percent: 0,
         statusText: '',
-        error: isCancelled ? '' : translateErrorPtBr(error, 'Erro ao executar OCR local.')
+        // Storage/leitura já vêm classificados do runner — nunca exibir dica de modelo de idioma nesses casos
+        error:
+          isCancelled
+            ? ''
+            : error?.code === 'OCR_STORAGE_FAILED' || error?.code === 'OCR_IMAGE_READ_FAILED'
+              ? error.message
+              : translateErrorPtBr(error, 'Erro ao executar OCR local.')
       };
     } finally {
       // Sucesso, erro ou cancelamento: recarrega o bundle do IndexedDB (readonly limpo)
