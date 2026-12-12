@@ -158,7 +158,7 @@ export function renderDocumentViewer({
   });
 
   const main = document.createElement('main');
-  main.className = 'screen-body';
+  main.className = 'screen-body screen-body--viewer';
 
   const folderOptionsHtml = [
     `<option value="" ${!doc.folderId ? 'selected' : ''}>Sem pasta</option>`,
@@ -496,33 +496,35 @@ export function renderDocumentViewer({
   const pagesPanelHtml = `${pageViewerHtml}${pdfCardHtml}`;
 
   main.innerHTML = `
-    <div class="viewer-tabs segmented" role="tablist" aria-label="Seções do documento">
-      <button
-        type="button"
-        role="tab"
-        id="viewer-tab-pages"
-        class="segmented__btn ${safeTab === 'pages' ? 'segmented__btn--active' : ''}"
-        data-action="select-tab"
-        data-tab="pages"
-        aria-selected="${safeTab === 'pages'}"
-        aria-controls="viewer-panel-pages"
-        data-testid="viewer-tab-pages"
-      >
-        Páginas
-      </button>
-      <button
-        type="button"
-        role="tab"
-        id="viewer-tab-ocr"
-        class="segmented__btn ${safeTab === 'ocr' ? 'segmented__btn--active' : ''}"
-        data-action="select-tab"
-        data-tab="ocr"
-        aria-selected="${safeTab === 'ocr'}"
-        aria-controls="viewer-panel-ocr"
-        data-testid="viewer-tab-ocr"
-      >
-        Texto OCR
-      </button>
+    <div class="viewer-tabs">
+      <div class="segmented" role="tablist" aria-label="Seções do documento">
+        <button
+          type="button"
+          role="tab"
+          id="viewer-tab-pages"
+          class="segmented__btn ${safeTab === 'pages' ? 'segmented__btn--active' : ''}"
+          data-action="select-tab"
+          data-tab="pages"
+          aria-selected="${safeTab === 'pages'}"
+          aria-controls="viewer-panel-pages"
+          data-testid="viewer-tab-pages"
+        >
+          Páginas
+        </button>
+        <button
+          type="button"
+          role="tab"
+          id="viewer-tab-ocr"
+          class="segmented__btn ${safeTab === 'ocr' ? 'segmented__btn--active' : ''}"
+          data-action="select-tab"
+          data-tab="ocr"
+          aria-selected="${safeTab === 'ocr'}"
+          aria-controls="viewer-panel-ocr"
+          data-testid="viewer-tab-ocr"
+        >
+          Texto OCR
+        </button>
+      </div>
     </div>
 
     <div id="viewer-panel-pages" class="viewer-panel" role="tabpanel" aria-labelledby="viewer-tab-pages" ${safeTab === 'pages' ? '' : 'hidden'}>

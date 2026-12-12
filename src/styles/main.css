@@ -949,10 +949,28 @@ select:focus-visible {
   display: none;
 }
 
+/* O ancestral de rolagem (.screen-body) tem padding-top: 14px; sem esta classe a barra
+   sticky clamp em "base do header + 14px" e deixa uma fresta. A barra assume o respiro
+   via padding próprio e compensa o padding lateral com margem negativa (sem width:100%,
+   para não gerar scroll horizontal): fundo opaco full-bleed, sem border-radius. */
+.screen-body--viewer {
+  padding-top: 0;
+}
+
 .viewer-tabs {
   position: sticky;
-  top: 0;
+  top: -1px; /* cobre vazamento subpixel de 1px no rubber-band do Safari iOS */
   z-index: 9;
+  flex: 0 0 auto;
+  margin-left: calc(-14px - var(--safe-left));
+  margin-right: calc(-14px - var(--safe-right));
+  padding: 15px calc(14px + var(--safe-right)) 8px calc(14px + var(--safe-left)); /* 8px de respiro inferior ao rolar */
+  background: var(--bg);
+  border-radius: 0;
+}
+
+.viewer-tabs > .segmented {
+  width: 100%;
 }
 
 .viewer-tabs .segmented__btn {
