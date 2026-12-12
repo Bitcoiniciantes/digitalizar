@@ -88,23 +88,6 @@ export function triggerPdfDownload(pdfBlob, filename) {
 }
 
 /**
- * Verifica de forma síncrona se o navegador suporta Web Share API com arquivos PDF.
- * @param {string} [filename]
- * @returns {boolean}
- */
-export function canSharePdfFiles(filename = 'documento.pdf') {
-  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function' || typeof navigator.canShare !== 'function') {
-    return false;
-  }
-  try {
-    const probeFile = new File([new Uint8Array([37, 80, 68, 70])], filename, { type: 'application/pdf' });
-    return Boolean(navigator.canShare({ files: [probeFile] }));
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Compartilha um PDF JÁ GERADO em memória via Web Share API (WhatsApp, e-mail, Arquivos iOS, etc.).
  * IMPORTANTE (Safari iOS): deve ser chamado diretamente no handler de clique/toque, sem `await`
  * prévio de geração demorada que expiraria a ativação transitória do gesto do usuário.
