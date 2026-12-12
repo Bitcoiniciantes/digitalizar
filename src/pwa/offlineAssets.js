@@ -206,8 +206,22 @@ export async function prepareOfflineUsage(options = {}) {
     report(84, 'Baixando fonte TTF para PDF pesquisável (0,50 MB)...');
     await ensureCached(fontCache, '/fonts/Roboto-Regular.ttf');
 
-    // Carrega e fixa explicitamente no Cache Storage todos os chunks JS dinâmicos (lazy-*)
+    // Descobre TODOS os chunks lazy-* de forma determinística via manifesto gerado no build
+    // (não depende de os módulos terem sido carregados nesta sessão).
     report(92, 'Fixando módulos dinâmicos de OCR, PDF e backup .zip...');
+    const lazyUrls = new Set();
+    try {
+      const res = await fetch('/lazy-chunks.json', { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        for (const f of Array.isArray(data?.files) ? data.files : []) {
+          if (typeof f === 'string' && f.startsWith('/assets/lazy-')) lazyUrls.add(f);
+        }
+      }
+    } catch {
+      // manifesto ausente (ex.: dev) — segue com fallback abaixo
+    }
+
     await Promise.all([
       import('tesseract.js'),
       import('pdf-lib'),
@@ -218,7 +232,6 @@ export async function prepareOfflineUsage(options = {}) {
     if (typeof performance !== 'undefined' && typeof performance.getEntriesByType === 'function') {
       const origin = typeof window !== 'undefined' ? window.location.origin : '';
       const resources = performance.getEntriesByType('resource');
-      const lazyUrls = new Set();
       for (const entry of resources) {
         if (!entry?.name) continue;
         try {
@@ -230,12 +243,43 @@ export async function prepareOfflineUsage(options = {}) {
           // ignora URL inválida
         }
       }
-      for (const lazyPath of lazyUrls) {
-        await ensureCached(engineCache, lazyPath);
-      }
+    }
+    for (const lazyPath of lazyUrls) {
+      await ensureCached(engineCache, lazyPath);
     }
   }
 
-  report(100, 'Tudo pronto para funcionar 100% em Modo Avião!');
+  report(100, 'Verificando arquivos em cache...');
   return getOfflineCacheStatus();
+}
+
+/**
+ * Lista (em PT-BR) o que ainda falta no cache offline segundo o status informado.
+ * @param {Awaited<ReturnType<typeof getOfflineCacheStatus>>} status
+ * @param {{ includeEnglish?: boolean }} [options]
+ * @returns {string[]}
+ */
+export function listMissingOfflineAssets(status, { includeEnglish = false } = {}) {
+  const missing = [];
+  if (!status?.cacheSupported) return ['Cache Storage indisponível neste navegador'];
+  const e = status.engines || {};
+  if (!e.porModel) missing.push('modelo OCR em português');
+  if (includeEnglish && !e.engModel) missing.push('modelo OCR em inglês');
+  if (!e.opencv) missing.push('OpenCV');
+  if (!e.ocrCore) missing.push('motor OCR (worker/WASM)');
+  if (!e.pdfFont) missing.push('fonte do PDF');
+  if (!e.dynamicChunks) missing.push('módulos dinâmicos (OCR/PDF/backup)');
+  return missing;
+}
+
+/**
+ * Baixa e fixa no cache o modelo de inglês (para o modo por+eng offline).
+ * @returns {Promise<'cached'|'offline'>}
+ */
+export async function ensureEnglishModelCached() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 'offline';
+  if (typeof caches === 'undefined') return 'offline';
+  const modelCache = await caches.open(OFFLINE_CACHE_NAMES.MODELS);
+  await ensureCached(modelCache, '/models/eng.traineddata.gz');
+  return 'cached';
 }

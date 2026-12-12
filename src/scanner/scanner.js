@@ -71,6 +71,16 @@ export class ScanSession {
     /** @type {Array<object>} */
     this.pages = [];
     this.activeIndex = 0;
+    /** Alterações reais na sessão (estrutura/geometria/filtro/título/pasta). */
+    this.modified = false;
+  }
+
+  get isDirty() {
+    return this.modified || this.pages.some((p) => p.dirty);
+  }
+
+  markModified() {
+    this.modified = true;
   }
 
   get activePage() {
@@ -114,6 +124,7 @@ export class ScanSession {
       };
     });
     this.activeIndex = 0;
+    this.modified = false;
   }
 
   /**
@@ -154,6 +165,7 @@ export class ScanSession {
     };
 
     this.pages.push(page);
+    this.modified = true;
     this.activeIndex = this.pages.length - 1;
 
     if (autoProcess) {
@@ -197,6 +209,7 @@ export class ScanSession {
     page._geomCorners = cloneCorners(page.corners);
     page._geomRotation = page.rotation || 0;
     page.dirty = false;
+    this.modified = true;
     return page;
   }
 
@@ -232,6 +245,7 @@ export class ScanSession {
     }
     const [moved] = this.pages.splice(fromIndex, 1);
     this.pages.splice(toIndex, 0, moved);
+    this.modified = true;
     this.activeIndex = toIndex;
   }
 
@@ -241,6 +255,7 @@ export class ScanSession {
   removePage(index) {
     if (index < 0 || index >= this.pages.length) return;
     this.pages.splice(index, 1);
+    this.modified = true;
     if (this.activeIndex >= this.pages.length) {
       this.activeIndex = Math.max(0, this.pages.length - 1);
     }

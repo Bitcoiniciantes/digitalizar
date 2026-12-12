@@ -18,6 +18,62 @@ export const MAX_BACKUP_UNZIPPED_BYTES = 700 * 1024 * 1024; // 700 MB descomprim
 export const MAX_BACKUP_ENTRIES = 5000;
 export const MAX_METADATA_JSON_BYTES = 25 * 1024 * 1024; // 25 MB metadata.json
 const SAFE_SETTINGS_KEYS = ['ocrLanguage', 'liveEdgeDetectionEnabled'];
+const VALID_OCR_LANGUAGES = ['por', 'por+eng'];
+
+/**
+ * Retorna apenas settings válidos e conhecidos (ignora chaves/valores inesperados).
+ * @param {unknown} raw
+ * @returns {Record<string, string|boolean>}
+ */
+export function sanitizeBackupSettings(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  if (typeof raw.ocrLanguage === 'string' && VALID_OCR_LANGUAGES.includes(raw.ocrLanguage)) {
+    out.ocrLanguage = raw.ocrLanguage;
+  }
+  if (typeof raw.liveEdgeDetectionEnabled === 'boolean') {
+    out.liveEdgeDetectionEnabled = raw.liveEdgeDetectionEnabled;
+  }
+  return out;
+}
+
+const EXPORT_LIMIT_MSG =
+  'Não é possível exportar: o backup excederia o limite que o app consegue restaurar';
+
+/**
+ * Verifica, ANTES de montar o .zip, os mesmos tetos aplicados na restauração.
+ * @param {{ docs: any[], pages: any[], folders: any[] }} data
+ */
+export function assertBackupWithinRestoreLimits({ docs, pages, folders }) {
+  if (docs.length > MAX_BACKUP_ENTRIES || pages.length > MAX_BACKUP_ENTRIES || folders.length > MAX_BACKUP_ENTRIES) {
+    throw new Error(`${EXPORT_LIMIT_MSG} (máximo de ${MAX_BACKUP_ENTRIES} itens por tipo). Exclua alguns documentos e tente novamente.`);
+  }
+  let entries = 1; // metadata.json
+  let bytes = 0;
+  for (const p of pages) {
+    const orig = p.originalBlob;
+    entries += 1;
+    bytes += orig?.size || 0;
+    const proc = p.processedBlob;
+    if (proc instanceof Blob && proc !== orig) {
+      entries += 1;
+      bytes += proc.size;
+    }
+    const th = p.thumbnailBlob;
+    if (th instanceof Blob && th !== proc && th !== orig) {
+      entries += 1;
+      bytes += th.size;
+    }
+  }
+  if (entries > MAX_BACKUP_ENTRIES) {
+    throw new Error(`${EXPORT_LIMIT_MSG} (${entries} arquivos; máximo ${MAX_BACKUP_ENTRIES}). Exclua alguns documentos e tente novamente.`);
+  }
+  if (bytes > MAX_BACKUP_UNZIPPED_BYTES) {
+    const mb = Math.round(bytes / (1024 * 1024));
+    throw new Error(`${EXPORT_LIMIT_MSG} (${mb} MB de imagens; máximo ${Math.round(MAX_BACKUP_UNZIPPED_BYTES / (1024 * 1024))} MB). Exclua alguns documentos e tente novamente.`);
+  }
+  return { entries, bytes };
+}
 
 function isPlainObject(val) {
   return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
@@ -128,6 +184,8 @@ export async function exportLocalBackupZip({ onProgress } = {}) {
     reqToPromise(tx.objectStore(STORES.SETTINGS).getAll())
   ]);
 
+  assertBackupWithinRestoreLimits({ docs, pages, folders });
+
   report(15, 'Carregando compactador local (.zip)...');
   const fflate = await loadFflate();
 
@@ -206,12 +264,9 @@ export async function exportLocalBackupZip({ onProgress } = {}) {
     createdAt: f.createdAt || Date.now()
   }));
 
-  const settingsMeta = {};
-  for (const s of rawSettings) {
-    if (SAFE_SETTINGS_KEYS.includes(s.key)) {
-      settingsMeta[s.key] = s.value;
-    }
-  }
+  const settingsMeta = sanitizeBackupSettings(
+    Object.fromEntries(rawSettings.filter((s) => SAFE_SETTINGS_KEYS.includes(s.key)).map((s) => [s.key, s.value]))
+  );
 
   const metadata = {
     app: 'Digitalizar',
@@ -224,10 +279,17 @@ export async function exportLocalBackupZip({ onProgress } = {}) {
   };
 
   // metadata.json é texto puro — compressão padrão nível 6 reduz bastante sem custo de RAM
-  zipEntries['metadata.json'] = [fflate.strToU8(JSON.stringify(metadata, null, 2)), { level: 6 }];
+  const metadataBytes = fflate.strToU8(JSON.stringify(metadata, null, 2));
+  if (metadataBytes.byteLength > MAX_METADATA_JSON_BYTES) {
+    throw new Error(`${EXPORT_LIMIT_MSG} (metadata.json acima de ${Math.round(MAX_METADATA_JSON_BYTES / (1024 * 1024))} MB).`);
+  }
+  zipEntries['metadata.json'] = [metadataBytes, { level: 6 }];
 
   report(85, 'Finalizando arquivo .zip...');
   const zipBytes = await zipAsync(fflate, zipEntries);
+  if (zipBytes.byteLength > MAX_BACKUP_ZIP_BYTES) {
+    throw new Error(`${EXPORT_LIMIT_MSG} (arquivo .zip acima de ${Math.round(MAX_BACKUP_ZIP_BYTES / (1024 * 1024))} MB).`);
+  }
   const blob = new Blob([zipBytes], { type: 'application/zip' });
   const filename = buildBackupFilename();
 
@@ -578,10 +640,12 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
 
   // 3. Gravação ATÔMICA em transação única (rollback integral automático se qualquer escrita falhar)
   report(90, 'Gravando backup no armazenamento local...');
-  const writeTx = db.transaction([STORES.FOLDERS, STORES.DOCUMENTS, STORES.PAGES], 'readwrite');
+  const writeTx = db.transaction([STORES.FOLDERS, STORES.DOCUMENTS, STORES.PAGES, STORES.SETTINGS], 'readwrite');
   const folderStore = writeTx.objectStore(STORES.FOLDERS);
   const docStore = writeTx.objectStore(STORES.DOCUMENTS);
   const pageStore = writeTx.objectStore(STORES.PAGES);
+  const settingsStore = writeTx.objectStore(STORES.SETTINGS);
+  const settingsToWrite = sanitizeBackupSettings(metadata.settings);
 
   try {
     for (const folder of foldersToWrite) {
@@ -592,6 +656,9 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
     }
     for (const page of pagesToWrite) {
       pageStore.put(page);
+    }
+    for (const [key, value] of Object.entries(settingsToWrite)) {
+      settingsStore.put({ key, value, updatedAt: Date.now() });
     }
   } catch (err) {
     try {
@@ -608,6 +675,7 @@ export async function restoreLocalBackupZip(zipInput, { onProgress } = {}) {
   return {
     restoredDocuments: docsToWrite.length,
     restoredPages: pagesToWrite.length,
-    restoredFolders: foldersToWrite.length
+    restoredFolders: foldersToWrite.length,
+    restoredSettings: settingsToWrite
   };
 }

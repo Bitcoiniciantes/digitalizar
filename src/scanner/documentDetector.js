@@ -141,6 +141,13 @@ export function isValidDocumentQuad(
   return true;
 }
 
+/** Limites mínimos muito baixos: no recorte manual só rejeitamos geometria degenerada. */
+export const MANUAL_QUAD_LIMITS = Object.freeze({ minAreaRatio: 0.002, maxAreaRatio: 1.0, minSideRatio: 0.015 });
+
+export function isValidManualQuad(orderedPts, imgW, imgH) {
+  return isValidDocumentQuad(orderedPts, imgW, imgH, MANUAL_QUAD_LIMITS);
+}
+
 /**
  * Converte pontos em pixels para coordenadas normalizadas [0..1].
  * @param {Array<{x:number, y:number}>} pts

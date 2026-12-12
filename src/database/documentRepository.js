@@ -299,6 +299,7 @@ export async function updatePageEditedOcrText(documentId, pageId, editedText) {
       words: []
     }),
     editedText: String(editedText ?? ''),
+    userEdited: true,
     updatedAt: Date.now()
   };
 

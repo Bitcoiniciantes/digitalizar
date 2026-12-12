@@ -23,7 +23,7 @@ import {
 } from './database/documentRepository.js';
 import { exportLocalBackupZip, restoreLocalBackupZip } from './database/backupService.js';
 import { InstallController } from './pwa/installGuide.js';
-import { getOfflineCacheStatus, prepareOfflineUsage } from './pwa/offlineAssets.js';
+import { ensureEnglishModelCached, getOfflineCacheStatus, listMissingOfflineAssets, prepareOfflineUsage } from './pwa/offlineAssets.js';
 import { processGalleryFiles } from './camera/galleryService.js';
 import { ScanSession } from './scanner/scanner.js';
 import { OCR_LANGUAGES, OcrRunner } from './ocr/ocrEngine.js';
@@ -59,6 +59,29 @@ let activeViewCleanup = null;
 let applyPendingSwUpdate = null;
 let ocrStarting = false;
 let pdfStarting = false;
+let homeImportToken = 0;
+/** Tarefa pesada (OCR/PDF) em andamento: { type, docId } */
+let busyJob = null;
+const BUSY_OTHER_DOC_MSG = 'OCR/PDF em andamento em outro documento';
+
+function beginBusyJob(type, docId) {
+  const job = { type, docId };
+  busyJob = job;
+  return job;
+}
+
+function endBusyJob(job) {
+  if (busyJob !== job) return;
+  busyJob = null;
+  // Reabilita botões do Visualizador de outro documento
+  if (state.view === 'viewer' && state.currentDocBundle && state.currentDocBundle.document.id !== job.docId) {
+    render();
+  }
+}
+
+function isBusyWithOtherDoc(docId) {
+  return Boolean(busyJob && busyJob.docId !== docId);
+}
 
 const state = {
   view: 'home', // 'home' | 'camera' | 'editor' | 'viewer' | 'folders' | 'settings' | 'privacy'
@@ -87,6 +110,8 @@ const state = {
   activeFolderId: 'ALL',
   searchQuery: '',
   currentDocBundle: null,
+  /** Rascunhos não salvos dos textareas de OCR (pageId -> texto). */
+  ocrDrafts: new Map(),
   bannerDismissed: false,
   installModalOpen: false,
   installModalTab: 'android',
@@ -130,6 +155,7 @@ function renderToastOnly() {
   const toast = document.createElement('div');
   toast.className = 'toast';
   toast.setAttribute('role', 'status');
+  toast.setAttribute('aria-live', 'polite');
   toast.textContent = state.toastMessage;
   rootEl.appendChild(toast);
 }
@@ -178,6 +204,10 @@ async function refreshSettingsData() {
 }
 
 async function navigate(view, params = {}) {
+  // Invalida importações da Home em andamento
+  homeImportToken++;
+  state.homeBusyMessage = '';
+
   // Se o usuário sair do visualizador durante um OCR ativo, encerra o worker para liberar RAM
   if (state.view === 'viewer' && view !== 'viewer' && ocrRunner.isRunning) {
     await ocrRunner.cancel();
@@ -186,6 +216,12 @@ async function navigate(view, params = {}) {
 
   if (state.view === 'viewer' && view !== 'viewer') {
     state.pdfState = { docId: null, generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
+  }
+
+  if (state.view === 'viewer' && view !== 'viewer') {
+    // Libera Blobs da RAM (iOS) e descarta rascunhos ao sair do Visualizador
+    state.currentDocBundle = null;
+    state.ocrDrafts.clear();
   }
 
   cleanupCurrentView();
@@ -226,9 +262,14 @@ async function navigate(view, params = {}) {
   render();
 }
 
-async function handleRunOcr(docId) {
+async function handleRunOcr(docId, { replaceEdited = false } = {}) {
+  if (isBusyWithOtherDoc(docId)) {
+    showToast(BUSY_OTHER_DOC_MSG);
+    return;
+  }
   if (ocrStarting || pdfStarting || ocrRunner.isRunning || state.ocrState.running) return;
   ocrStarting = true;
+  const job = beginBusyJob('ocr', docId);
 
   try {
     const bundle = await getDocumentWithPages(docId);
@@ -264,11 +305,13 @@ async function handleRunOcr(docId) {
             bundle.pages.find((p) => p.id === pageId);
           const prevOcr = prevPage?.ocrData;
           const hasCustomEdit =
+            !replaceEdited &&
             prevOcr &&
             typeof prevOcr.editedText === 'string' &&
-            prevOcr.editedText.trim().length > 0 &&
-            prevOcr.editedText !== prevOcr.text;
-          const nextOcrData = hasCustomEdit ? { ...ocrData, editedText: prevOcr.editedText } : ocrData;
+            (prevOcr.userEdited === true ||
+              (prevOcr.editedText.trim().length > 0 && prevOcr.editedText !== prevOcr.text));
+          const nextOcrData = hasCustomEdit ? { ...ocrData, editedText: prevOcr.editedText, userEdited: true } : ocrData;
+          if (!hasCustomEdit) state.ocrDrafts.delete(pageId);
           // Salva incrementalmente página a página para não perder progresso se o celular minimizar o app
           const updated = await savePagesOcr(docId, new Map([[pageId, nextOcrData]]));
           if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
@@ -299,6 +342,7 @@ async function handleRunOcr(docId) {
     }
   } finally {
     ocrStarting = false;
+    endBusyJob(job);
   }
 }
 
@@ -308,8 +352,13 @@ async function handleCancelOcr() {
 }
 
 async function handleExportPdf(docId, mode) {
+  if (isBusyWithOtherDoc(docId)) {
+    showToast(BUSY_OTHER_DOC_MSG);
+    return;
+  }
   if (pdfStarting || ocrStarting || state.pdfState.generating || ocrRunner.isRunning || state.ocrState.running) return;
   pdfStarting = true;
+  const job = beginBusyJob('pdf', docId);
 
   try {
     const bundle = await getDocumentWithPages(docId);
@@ -388,6 +437,7 @@ async function handleExportPdf(docId, mode) {
     }
   } finally {
     pdfStarting = false;
+    endBusyJob(job);
   }
 }
 
@@ -447,9 +497,12 @@ async function handleImportFromHomeGallery(files) {
   const fileList = Array.from(files || []);
   if (fileList.length === 0) return;
 
-  scanSession.reset();
+  const token = ++homeImportToken;
+  const isStale = () => token !== homeImportToken || state.view !== 'home';
+  // Sessão isolada: páginas em voo nunca contaminam a sessão global se o usuário navegar.
+  const importSession = new ScanSession();
   if (state.activeFolderId && state.activeFolderId !== 'ALL' && state.activeFolderId !== 'NONE') {
-    scanSession.folderId = state.activeFolderId;
+    importSession.folderId = state.activeFolderId;
   }
 
   state.homeBusyMessage = `Importando ${fileList.length} ${fileList.length === 1 ? 'foto' : 'fotos'}...`;
@@ -457,22 +510,30 @@ async function handleImportFromHomeGallery(files) {
 
   try {
     const normalizedList = await processGalleryFiles(fileList, ({ current, total }) => {
+      if (isStale()) return;
       state.homeBusyMessage = `Otimizando foto ${current} de ${total} (EXIF ≤ 2200px)...`;
       renderHomeBusyOnly();
     });
 
     for (let i = 0; i < normalizedList.length; i++) {
-      if (state.view !== 'home') break;
+      if (isStale()) break;
       state.homeBusyMessage = `Detectando bordas (${i + 1}/${normalizedList.length})...`;
       renderHomeBusyOnly();
-      await scanSession.addPage(normalizedList[i], { autoProcess: false });
+      await importSession.addPage(normalizedList[i], { autoProcess: false });
     }
 
-    state.homeBusyMessage = '';
-    if (state.view !== 'home') {
-      renderHomeBusyOnly();
+    if (isStale()) {
+      // Descarta páginas em voo; não toca no estado da nova tela.
+      importSession.reset();
+      if (token === homeImportToken) state.homeBusyMessage = '';
       return;
     }
+    state.homeBusyMessage = '';
+    scanSession.reset();
+    scanSession.folderId = importSession.folderId;
+    scanSession.pages = importSession.pages;
+    scanSession.activeIndex = Math.max(0, importSession.pages.length - 1);
+    scanSession.modified = true;
     if (scanSession.pageCount > 0) {
       await navigate('editor', { mode: 'crop' });
       if (normalizedList.skippedCount > 0) {
@@ -487,6 +548,7 @@ async function handleImportFromHomeGallery(files) {
       render();
     }
   } catch (error) {
+    if (token !== homeImportToken) return;
     state.homeBusyMessage = '';
     render();
     showToast(translateErrorPtBr(error, 'Erro ao importar imagens da galeria.'));
@@ -549,14 +611,22 @@ async function handlePrepareOffline() {
   state.offlineMessage = 'Verificando cache local...';
   render();
   try {
+    const includeEnglish = state.ocrLang === OCR_LANGUAGES.POR_ENG;
     state.offlineStatus = await prepareOfflineUsage({
-      includeEnglish: state.ocrLang === OCR_LANGUAGES.POR_ENG,
+      includeEnglish,
       onProgress: ({ message }) => {
         state.offlineMessage = message;
         if (state.view === 'settings') render();
       }
     });
-    showToast('Cache offline preparado com sucesso!');
+    const missing = listMissingOfflineAssets(state.offlineStatus, { includeEnglish });
+    if (missing.length === 0) {
+      state.offlineMessage = '';
+      showToast('Cache offline preparado com sucesso!');
+    } else {
+      state.offlineMessage = `Cache offline incompleto. Faltou: ${missing.join(', ')}.`;
+      showToast(state.offlineMessage);
+    }
   } catch (error) {
     state.offlineMessage = translateErrorPtBr(error, 'Não foi possível preparar o cache offline.');
     showToast(state.offlineMessage);
@@ -610,6 +680,12 @@ async function handleRestoreBackup(file) {
     });
     await refreshSettingsData();
     await refreshHomeData();
+    if (res.restoredSettings?.ocrLanguage) {
+      state.ocrLang = res.restoredSettings.ocrLanguage === OCR_LANGUAGES.POR_ENG ? OCR_LANGUAGES.POR_ENG : OCR_LANGUAGES.POR;
+    }
+    if (typeof res.restoredSettings?.liveEdgeDetectionEnabled === 'boolean') {
+      state.liveDetectionEnabled = res.restoredSettings.liveEdgeDetectionEnabled;
+    }
     state.backupState = {
       busy: false,
       percent: 100,
@@ -746,27 +822,17 @@ function render() {
           await navigate('home');
         },
         onRunOcr: handleRunOcr,
+        ocrDrafts: state.ocrDrafts,
+        busyElsewhere: isBusyWithOtherDoc(state.currentDocBundle?.document?.id),
         onCancelOcr: handleCancelOcr,
         onSavePageOcrText: async (docId, pageId, editedText) => {
           if (ocrStarting || ocrRunner.isRunning || state.ocrState.running) return;
-          const unsavedDrafts = new Map();
-          rootEl.querySelectorAll('[data-ocr-input]').forEach((el) => {
-            const pid = el.getAttribute('data-ocr-input');
-            if (pid && pid !== pageId) {
-              unsavedDrafts.set(pid, el.value);
-            }
-          });
-
           const updated = await updatePageEditedOcrText(docId, pageId, editedText);
           if (state.view !== 'viewer' || state.currentDocBundle?.document?.id !== docId) return;
+          state.ocrDrafts.delete(pageId);
           state.currentDocBundle = updated;
           showToast('Texto salvo para cópia e busca local no app!');
           render();
-
-          for (const [pid, draftVal] of unsavedDrafts.entries()) {
-            const el = rootEl.querySelector(`[data-ocr-input="${CSS.escape(pid)}"]`);
-            if (el) el.value = draftVal;
-          }
         },
         onExportPdf: handleExportPdf,
         onRunOcrThenPdf: handleRunOcrThenPdf,
@@ -823,7 +889,25 @@ function render() {
         onOpenInstallGuide: openInstallGuide,
         onChangeOcrLang: async (lang) => {
           state.ocrLang = lang;
-          showToast(lang === OCR_LANGUAGES.POR_ENG ? 'OCR definido para Português + Inglês.' : 'OCR definido para Português.');
+          if (lang === OCR_LANGUAGES.POR_ENG) {
+            const online = typeof navigator === 'undefined' || navigator.onLine;
+            if (online) {
+              showToast('OCR definido para Português + Inglês. Baixando modelo de inglês para uso offline...');
+              ensureEnglishModelCached()
+                .then(async () => {
+                  showToast('Modelo de inglês salvo para uso offline.');
+                  if (state.view === 'settings') {
+                    state.offlineStatus = await getOfflineCacheStatus();
+                    render();
+                  }
+                })
+                .catch(() => showToast('Não foi possível baixar o modelo de inglês agora. Tente "Preparar uso offline" depois.'));
+            } else {
+              showToast('OCR por+eng definido, mas você está offline: o modelo de inglês ainda não está salvo. Conecte-se e use "Preparar uso offline".');
+            }
+          } else {
+            showToast('OCR definido para Português.');
+          }
           render();
           await setSetting(SETTING_OCR_LANG, lang);
         },

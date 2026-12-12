@@ -1,9 +1,24 @@
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+/** Emite /lazy-chunks.json com todos os chunks lazy-* para o cache offline determinístico. */
+function lazyChunksManifestPlugin() {
+  return {
+    name: 'digitalizar-lazy-chunks-manifest',
+    generateBundle(_options, bundle) {
+      const files = Object.keys(bundle)
+        .filter((f) => /^assets\/lazy-.*\.js$/.test(f))
+        .map((f) => '/' + f)
+        .sort();
+      this.emitFile({ type: 'asset', fileName: 'lazy-chunks.json', source: JSON.stringify({ files }) });
+    }
+  };
+}
+
 export default defineConfig({
   base: '/',
   plugins: [
+    lazyChunksManifestPlugin(),
     VitePWA({
       registerType: 'prompt',
       includeAssets: [

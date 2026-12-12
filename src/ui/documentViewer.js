@@ -58,6 +58,8 @@ export function renderDocumentViewer({
   onChangeFolder,
   onDelete,
   onRunOcr,
+  ocrDrafts,
+  busyElsewhere = false,
   onCancelOcr,
   onSavePageOcrText,
   onExportPdf,
@@ -94,6 +96,7 @@ export function renderDocumentViewer({
     return { fragment, mount() {}, cleanup() {} };
   }
 
+  const drafts = ocrDrafts instanceof Map ? ocrDrafts : new Map();
   const { document: doc, pages } = docBundle;
   const hasAnyOcr = pages.some((p) => p.ocrData && (p.ocrData.editedText || p.ocrData.text || p.ocrData.words?.length));
   const totalWords = pages.reduce((acc, p) => acc + (p.ocrData?.words?.length || 0), 0);
@@ -182,7 +185,9 @@ export function renderDocumentViewer({
       </p>
       ${pages
         .map((page, index) => {
-          const currentText = page.ocrData?.editedText ?? page.ocrData?.text ?? '';
+          const currentText = drafts.has(page.id)
+            ? drafts.get(page.id)
+            : (page.ocrData?.editedText ?? page.ocrData?.text ?? '');
           const wordsCount = page.ocrData?.words?.length || 0;
           const conf = page.ocrData?.confidence ?? 0;
           return `
@@ -251,7 +256,7 @@ export function renderDocumentViewer({
 
   const safePdfState = pdfState || { docId: null, generating: false, message: '', needsOcrPrompt: false, lastPdf: null };
   const pdfMatchesDoc = !safePdfState.docId || safePdfState.docId === doc.id;
-  const pdfDisabled = ocrState.running || (safePdfState.generating && pdfMatchesDoc) || pages.length === 0;
+  const pdfDisabled = ocrState.running || busyElsewhere || (safePdfState.generating && pdfMatchesDoc) || pages.length === 0;
 
   const pdfNeedsOcrHtml = safePdfState.needsOcrPrompt && pdfMatchesDoc
     ? `
@@ -360,7 +365,8 @@ export function renderDocumentViewer({
               class="btn btn--primary btn--full"
               data-action="run-ocr"
               data-testid="btn-run-ocr"
-              ${pages.length === 0 ? 'disabled' : ''}
+              ${pages.length === 0 || busyElsewhere ? 'disabled' : ''}
+              ${busyElsewhere ? 'title="OCR/PDF em andamento em outro documento"' : ''}
             >
               ${ICONS.doc}
               <span>${hasAnyOcr ? 'Refazer OCR nas páginas' : 'Reconhecer texto (OCR)'}</span>
@@ -417,13 +423,36 @@ export function renderDocumentViewer({
     });
   }
 
+  main.addEventListener('input', (event) => {
+    const ta = event.target.closest?.('[data-ocr-input]');
+    if (!ta) return;
+    drafts.set(ta.getAttribute('data-ocr-input'), ta.value);
+  });
+
   main.addEventListener('click', async (event) => {
     const actionEl = event.target.closest('[data-action]');
     if (!actionEl) return;
 
     const action = actionEl.dataset.action;
     if (action === 'run-ocr') {
-      await onRunOcr(doc.id);
+      const hasManualEdit = pages.some((p) => {
+        const o = p.ocrData;
+        return (
+          o &&
+          (o.userEdited === true ||
+            (typeof o.editedText === 'string' && o.editedText.trim().length > 0 && o.editedText !== o.text))
+        );
+      });
+      let replaceEdited = false;
+      if (hasManualEdit) {
+        if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+          if (!window.confirm('Este documento tem texto editado manualmente. Substituir o texto editado pelo novo OCR?')) {
+            return;
+          }
+        }
+        replaceEdited = true;
+      }
+      await onRunOcr(doc.id, { replaceEdited });
     } else if (action === 'cancel-ocr') {
       await onCancelOcr();
     } else if (action === 'export-pdf-normal') {

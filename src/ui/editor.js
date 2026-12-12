@@ -13,7 +13,7 @@ import {
   denormalizeCorners,
   detectDocumentCorners,
   getDefaultCorners,
-  isValidDocumentQuad
+  isValidManualQuad
 } from '../scanner/documentDetector.js';
 import { DEFAULT_ADJUSTMENTS, FILTER_LIST } from '../scanner/imageEnhancer.js';
 import { escapeHtml } from '../utils/fileUtils.js';
@@ -91,8 +91,14 @@ export function renderEditorView({
 
   function confirmDiscardSession() {
     const count = session.pageCount;
+    const isExisting = Boolean(session.documentId);
+    if (isExisting && !session.isDirty) {
+      onCancel();
+      return;
+    }
     if (count > 0 && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      if (!window.confirm(`Descartar ${count} página(s)?`)) {
+      const msg = isExisting ? 'Descartar alterações?' : `Descartar ${count} página(s)?`;
+      if (!window.confirm(msg)) {
         return;
       }
     }
@@ -172,7 +178,7 @@ export function renderEditorView({
     let lastValidCorners = (
       Array.isArray(page.corners) &&
       page.corners.length === 4 &&
-      isValidDocumentQuad(denormalizeCorners(page.corners, checkInitW, checkInitH), checkInitW, checkInitH)
+      isValidManualQuad(denormalizeCorners(page.corners, checkInitW, checkInitH), checkInitW, checkInitH)
         ? page.corners
         : getDefaultCorners(0.06)
     ).map((c) => ({ ...c }));
@@ -236,10 +242,10 @@ export function renderEditorView({
         const checkH = loupeController?.decoded?.height || page.height || 1000;
         const candidatePx = denormalizeCorners(candidateCorners, checkW, checkH);
 
-        if (!isValidDocumentQuad(candidatePx, checkW, checkH)) {
+        if (!isValidManualQuad(candidatePx, checkW, checkH)) {
           page.corners = lastValidCorners.map((c) => ({ ...c }));
           loupeController?.setCorners(page.corners);
-          onToast('Área de recorte inválida (cantos cruzados ou área mínima insuficiente). Cantos anteriores restaurados.');
+          onToast('Área de recorte inválida (cantos cruzados ou área degenerada). Cantos anteriores restaurados.');
           return;
         }
 
@@ -484,9 +490,11 @@ export function renderEditorView({
   const folderSelect = panel.querySelector('[data-el="doc-folder"]');
 
   titleInput.addEventListener('input', () => {
+    if (session.title !== titleInput.value) session.markModified();
     session.title = titleInput.value;
   });
   folderSelect.addEventListener('change', () => {
+    if ((session.folderId ?? null) !== (folderSelect.value || null)) session.markModified();
     session.folderId = folderSelect.value || null;
   });
 
