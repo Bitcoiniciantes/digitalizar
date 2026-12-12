@@ -328,8 +328,53 @@ export function shouldUseGrayscaleForOcr(filterId) {
 }
 
 /**
+ * Compara proporções de duas caixas w×h com tolerância (blindagem defensiva do OCR):
+ * dimensões inválidas (<= 0 ou não finitas) nunca casam; diferença de até 2px em
+ * ambos os eixos casa (faixas finas / arredondamento JPEG); caso contrário, compara
+ * as proporções com desvio relativo <= tol.
+ * @param {number} wA
+ * @param {number} hA
+ * @param {number} wB
+ * @param {number} hB
+ * @param {number} [tol]
+ * @returns {boolean}
+ */
+export function aspectRatioMatches(wA, hA, wB, hB, tol = 0.02) {
+  const dims = [wA, hA, wB, hB];
+  if (dims.some((d) => !Number.isFinite(d) || d <= 0)) return false;
+  if (Math.abs(wA - wB) <= 2 && Math.abs(hA - hB) <= 2) return true;
+  const rA = wA / hA;
+  const rB = wB / hB;
+  return Math.abs(rA - rB) / Math.max(rA, rB) <= tol;
+}
+
+/**
+ * Geometria incompatível entre o cinza retificado e o alvo (processedBlob):
+ * redimensionar aqui esmagaria/giraria o texto e o Tesseract devolveria lixo.
+ * O chamador (OCR) deve cair para o processedBlob em vez de distorcer a imagem.
+ */
+export class OcrGeometryMismatchError extends Error {
+  /**
+   * @param {{ actualWidth: number, actualHeight: number, targetWidth: number, targetHeight: number }} dims
+   */
+  constructor({ actualWidth, actualHeight, targetWidth, targetHeight }) {
+    super(
+      `Geometria incompatível para o OCR: imagem ${actualWidth}x${actualHeight}, alvo ${targetWidth}x${targetHeight}.`
+    );
+    this.name = 'OcrGeometryMismatchError';
+    this.code = 'OCR_GRAYSCALE_GEOMETRY_MISMATCH';
+    this.actualWidth = actualWidth;
+    this.actualHeight = actualHeight;
+    this.targetWidth = targetWidth;
+    this.targetHeight = targetHeight;
+  }
+}
+
+/**
  * Converte um Mat já retificado em tons de cinza suave com EXATAMENTE targetW x targetH
  * (mesmas dimensões do processedBlob) e retorna Mat 1 canal rastreado no scope.
+ * Blindagem: se a proporção real divergir do alvo, NÃO redimensiona (não distorce) —
+ * lança OcrGeometryMismatchError liberando o Mat criado; quem chama cai para o processedBlob.
  * @param {any} cv
  * @param {any} warpedMat
  * @param {ReturnType<typeof createMatScope>} scope
@@ -338,14 +383,28 @@ export function shouldUseGrayscaleForOcr(filterId) {
  */
 export function buildOcrGrayMat(cv, warpedMat, scope, targetW, targetH) {
   const gray = scope.track(new cv.Mat());
-  cv.cvtColor(warpedMat, gray, cv.COLOR_RGBA2GRAY);
-  if (targetW > 0 && targetH > 0 && (gray.cols !== targetW || gray.rows !== targetH)) {
-    const resized = scope.track(new cv.Mat());
-    cv.resize(gray, resized, new cv.Size(targetW, targetH), 0, 0, cv.INTER_AREA);
+  try {
+    cv.cvtColor(warpedMat, gray, cv.COLOR_RGBA2GRAY);
+    if (targetW > 0 && targetH > 0 && (gray.cols !== targetW || gray.rows !== targetH)) {
+      if (!aspectRatioMatches(gray.cols, gray.rows, targetW, targetH)) {
+        throw new OcrGeometryMismatchError({
+          actualWidth: gray.cols,
+          actualHeight: gray.rows,
+          targetWidth: targetW,
+          targetHeight: targetH
+        });
+      }
+      const resized = scope.track(new cv.Mat());
+      cv.resize(gray, resized, new cv.Size(targetW, targetH), 0, 0, cv.INTER_AREA);
+      scope.release(gray);
+      return resized;
+    }
+    return gray;
+  } catch (error) {
+    // Caminho do erro (inclusive mismatch): libera o Mat criado antes de propagar
     scope.release(gray);
-    return resized;
+    throw error;
   }
-  return gray;
 }
 
 /**

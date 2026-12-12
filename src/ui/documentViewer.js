@@ -195,7 +195,11 @@ export function renderDocumentViewer({
       `
       : '';
 
-  const ocrTextBlocksHtml = hasAnyOcr
+  // Páginas já OCRizadas (ocrData existe) exibem os blocos mesmo com 0 palavras —
+  // é nelas que o aviso de "nenhum texto reconhecido" precisa aparecer.
+  const hasAnyOcrData = pages.some((p) => Boolean(p.ocrData));
+
+  const ocrTextBlocksHtml = hasAnyOcrData
     ? `
       <div class="ocr-actions-row">
         <button type="button" class="btn btn--secondary" data-action="copy-all-ocr" data-testid="btn-copy-ocr">
@@ -213,6 +217,17 @@ export function renderDocumentViewer({
             : (page.ocrData?.editedText ?? page.ocrData?.text ?? '');
           const wordsCount = page.ocrData?.words?.length || 0;
           const conf = page.ocrData?.confidence ?? 0;
+          const validWordsCount = (page.ocrData?.words || []).filter(
+            (w) => typeof w?.text === 'string' && w.text.trim().length > 0
+          ).length;
+          const zeroWordsWarning =
+            Boolean(page.ocrData) &&
+            validWordsCount === 0 &&
+            !(typeof page.ocrData.editedText === 'string' && page.ocrData.editedText.trim().length > 0)
+              ? `<p class="card__desc" data-testid="ocr-zero-words-warning-${index}" role="status">${escapeHtml(
+                  'Nenhum texto reconhecido nesta página. Se o texto estiver deitado, gire a página e refaça o OCR.'
+                )}</p>`
+              : '';
           return `
             <div class="ocr-page-block" data-ocr-page-id="${escapeHtml(page.id)}">
               <div class="section-header" style="margin-top:0;">
@@ -220,6 +235,7 @@ export function renderDocumentViewer({
                   Página ${index + 1} — texto para cópia e busca local (${wordsCount} palavras${conf > 0 ? ` • ${conf}% conf.` : ''})
                 </label>
               </div>
+              ${zeroWordsWarning}
               <textarea
                 id="ocr-text-${index}"
                 class="ocr-textarea"

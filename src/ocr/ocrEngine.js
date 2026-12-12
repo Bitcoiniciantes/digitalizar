@@ -207,11 +207,10 @@ export async function resolveOcrPageInput(page, { loadPageSource } = {}) {
       const ramProcessedBlob = new Blob([processedBytes], {
         type: processedBlob.type || 'image/jpeg'
       });
-      const dims = await resolveBlobDimensions(
-        ramProcessedBlob,
-        sourcePage.width || page.width || 0,
-        sourcePage.height || page.height || 0
-      );
+      // Blindagem de geometria: dims SEMPRE medidos do ramProcessedBlob real —
+      // nunca confiar em page.width/height (metadados legados podem estar trocados
+      // e o sanitizeBbox descartaria palavras / o resize do cinza distorceria o texto).
+      const dims = await resolveBlobDimensions(ramProcessedBlob, 0, 0);
 
       let bytes = processedBytes;
       if (sourcePage.originalBlob && dims.width > 0 && dims.height > 0 && shouldUseGrayscaleForOcr(sourcePage.filter)) {
@@ -227,8 +226,20 @@ export async function resolveOcrPageInput(page, { loadPageSource } = {}) {
             height: dims.height
           });
           bytes = await materializeBlobBytes(grayBlob);
-        } catch {
-          // Fallback seguro: grayscale é otimização — nunca derruba o OCR
+        } catch (error) {
+          // Fallback seguro (inclusive OCR_GRAYSCALE_GEOMETRY_MISMATCH): grayscale é
+          // otimização — nunca derruba o OCR nem envia imagem distorcida/girada.
+          // bytes e dims continuam 1:1 com o ramProcessedBlob efetivamente enviado.
+          if (import.meta.env?.DEV) {
+            const warnInfo = {
+              pageId: sourcePage.id || page.id,
+              targetWidth: error?.targetWidth ?? dims.width,
+              targetHeight: error?.targetHeight ?? dims.height
+            };
+            if (error?.actualWidth !== undefined) warnInfo.actualWidth = error.actualWidth;
+            if (error?.actualHeight !== undefined) warnInfo.actualHeight = error.actualHeight;
+            console.warn('[OCR] Cinza descartado; usando processedBlob em RAM.', warnInfo);
+          }
           bytes = processedBytes;
         }
       }

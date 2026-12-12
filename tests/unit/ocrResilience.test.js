@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   recognizeInputs: [],
@@ -53,11 +53,30 @@ function staleBlob() {
   };
 }
 
+/**
+ * Dimensões "reais" decodificadas do ramProcessedBlob (createImageBitmap stubado):
+ * é daqui — nunca de page.width/height — que o motor deve tirar imageWidth/imageHeight.
+ */
+const originalCreateImageBitmap = globalThis.createImageBitmap;
+function stubDecodedDims(width, height) {
+  globalThis.createImageBitmap = async () => ({
+    width,
+    height,
+    close() {}
+  });
+}
+
 describe('OCR resiliente a Blob obsoleto do Safari iOS (Code=8)', () => {
   beforeEach(() => {
     mocks.recognizeInputs.length = 0;
     mocks.grayscaleCalls.length = 0;
     mocks.grayscaleImpl = async () => goodBlob(new Uint8Array([9, 9, 9]));
+    stubDecodedDims(800, 1000);
+  });
+
+  afterEach(() => {
+    if (originalCreateImageBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = originalCreateImageBitmap;
   });
 
   it('isImageReadError classifica NotFoundError/Code=8 e rejeita erros genéricos', () => {
@@ -104,7 +123,7 @@ describe('OCR resiliente a Blob obsoleto do Safari iOS (Code=8)', () => {
     expect(input).toBeInstanceOf(Uint8Array);
     expect(input).not.toBeInstanceOf(Blob);
     expect(Array.from(input)).toEqual(Array.from(JPEG_BYTES));
-    // dims vêm da página fresca (lida no IndexedDB), não do snapshot
+    // dims vêm do Blob decodificado em RAM (800x1000), não dos metadados do snapshot
     expect(results.get('p1').imageWidth).toBe(800);
     expect(results.get('p1').imageHeight).toBe(1000);
   });
@@ -191,5 +210,42 @@ describe('OCR resiliente a Blob obsoleto do Safari iOS (Code=8)', () => {
     expect(Array.from(resolved.bytes)).toEqual(Array.from(resolved.processedBytes));
     expect(Array.from(resolved.bytes)).toEqual(Array.from(JPEG_BYTES));
     expect(resolved.dims).toEqual({ width: 800, height: 1000 });
+  });
+
+  it('mismatch de geometria do cinza cai para processedBytes com dims do ramProcessedBlob (nunca page.width/height trocados)', async () => {
+    // processedBlob real é paisagem 1600x600; metadados legados estão trocados (600x1600)
+    stubDecodedDims(1600, 600);
+    mocks.grayscaleImpl = async () => {
+      const err = new Error('Geometria incompatível para o OCR: imagem 1600x600, alvo 600x1600.');
+      err.name = 'OcrGeometryMismatchError';
+      err.code = 'OCR_GRAYSCALE_GEOMETRY_MISMATCH';
+      err.actualWidth = 1600;
+      err.actualHeight = 600;
+      err.targetWidth = 600;
+      err.targetHeight = 1600;
+      throw err;
+    };
+    const page = {
+      id: 'p1',
+      processedBlob: goodBlob(),
+      originalBlob: goodBlob(),
+      width: 600, // trocado de propósito: NÃO pode ser usado como dims
+      height: 1600,
+      filter: 'bw',
+      corners: null,
+      rotation: 0
+    };
+
+    const runner = new OcrRunner();
+    const results = await runner.runSequential([page], { loadPageSource: async () => page });
+
+    // Página não quebra, OCR roda sobre os bytes do processed e dims são os reais decodificados
+    expect(results.get('p1').text).toContain('Olá mundo');
+    expect(results.get('p1').imageWidth).toBe(1600);
+    expect(results.get('p1').imageHeight).toBe(600);
+    expect(mocks.recognizeInputs).toHaveLength(1);
+    expect(mocks.recognizeInputs[0]).toBeInstanceOf(Uint8Array);
+    expect(mocks.recognizeInputs[0]).not.toBeInstanceOf(Blob);
+    expect(Array.from(mocks.recognizeInputs[0])).toEqual(Array.from(JPEG_BYTES));
   });
 });

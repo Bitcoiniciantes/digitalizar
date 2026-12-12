@@ -182,6 +182,9 @@ describe('ocrEngine — classificação de erro de armazenamento local', () => {
   });
 
   it('falha de savePagesOcr durante o OCR vira OCR_STORAGE_FAILED sem texto de modelo de idioma', async () => {
+    // Dims agora vêm do Blob decodificado em RAM (createImageBitmap), nunca de page.width/height
+    const originalCreateImageBitmap = globalThis.createImageBitmap;
+    globalThis.createImageBitmap = async () => ({ width: 800, height: 1000, close() {} });
     const runner = new OcrRunner();
     const page = {
       id: 'p1',
@@ -204,6 +207,9 @@ describe('ocrEngine — classificação de erro de armazenamento local', () => {
       });
     } catch (error) {
       caught = error;
+    } finally {
+      if (originalCreateImageBitmap === undefined) delete globalThis.createImageBitmap;
+      else globalThis.createImageBitmap = originalCreateImageBitmap;
     }
 
     expect(caught?.code).toBe('OCR_STORAGE_FAILED');
