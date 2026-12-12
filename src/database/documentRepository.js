@@ -179,6 +179,21 @@ export async function getDocumentWithPages(documentId) {
 }
 
 /**
+ * Lê uma página fresca direto do IndexedDB (transação readonly limpa).
+ * Usado pelo OCR página a página: no WebKit, regravar o registro invalida o handle
+ * de disco do Blob lido antes da escrita, então cada página deve relê o registro atual
+ * e materializar seus bytes em RAM antes de qualquer gravação seguinte.
+ * @param {string} pageId
+ * @returns {Promise<object|null>}
+ */
+export async function getPageById(pageId) {
+  const db = await openDatabase();
+  const tx = db.transaction(STORES.PAGES, 'readonly');
+  const page = await reqToPromise(tx.objectStore(STORES.PAGES).get(pageId));
+  return page || null;
+}
+
+/**
  * Atualiza metadados de um documento (ex.: título, pasta, texto OCR agregado).
  * @param {string} documentId
  * @param {object} patch

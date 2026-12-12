@@ -108,6 +108,103 @@ async function resolveBlobDimensions(blob, fallbackW, fallbackH) {
 }
 
 /**
+ * `File could not be read! Code=8` (NOT_FOUND_ERR) do FileReader interno do tesseract.js:
+ * leitura da imagem no aparelho, NUNCA do modelo de idioma. Também cobre o arrayBuffer()
+ * de um Blob do IndexedDB cujo handle foi invalidado por regravação no WebKit/Safari.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isImageReadError(error) {
+  const name = typeof error === 'object' && error !== null ? String(error.name || '') : '';
+  const code = typeof error === 'object' && error !== null ? error.code : undefined;
+  const msg = typeof error === 'string' ? error : String(error?.message || error || '');
+  return (
+    name === 'NotFoundError' ||
+    code === 8 ||
+    /File could not be read|Code=8|NotFoundError|could not be read/i.test(msg)
+  );
+}
+
+/**
+ * Materializa os bytes de um Blob em RAM. A partir daqui nada toca o Blob do
+ * IndexedDB: o tesseract.js recebe Uint8Array (loadImage retorna `new Uint8Array(data)`
+ * sem FileReader) e as dimensões são medidas sobre Blob criado em memória.
+ * @param {Blob} blob
+ * @returns {Promise<Uint8Array>}
+ */
+export async function materializeBlobBytes(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  if (!bytes.byteLength) {
+    const err = new Error('Imagem vazia.');
+    err.name = 'NotFoundError';
+    err.code = 8;
+    throw err;
+  }
+  return bytes;
+}
+
+/**
+ * Resolve a entrada binária de uma página do OCR:
+ * 1. relê a página fresca do IndexedDB via `loadPageSource` (quando disponível);
+ * 2. materializa `processedBytes` em RAM e mede `dims` sobre Blob em memória;
+ * 3. para grayscale suave, materializa `originalBlob` fresco em memória e gera o
+ *    cinza a partir dele — qualquer falha aqui cai para `processedBytes` (nunca derruba o OCR);
+ * 4. erro de leitura (Code=8/NotFoundError) tenta UMA re-leitura limpa antes de abortar.
+ * @param {{ id: string, processedBlob?: Blob, originalBlob?: Blob, width?: number, height?: number, corners?: object, rotation?: number, filter?: string }} page
+ * @param {{ loadPageSource?: (pageId: string) => Promise<object|null> }} [options]
+ * @returns {Promise<{ sourcePage: object, bytes: Uint8Array, processedBytes: Uint8Array, dims: { width: number, height: number } }|null>}
+ */
+export async function resolveOcrPageInput(page, { loadPageSource } = {}) {
+  let lastError = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const sourcePage = (loadPageSource ? await loadPageSource(page.id) : null) || page;
+      const processedBlob = sourcePage.processedBlob || sourcePage.originalBlob;
+      if (!processedBlob) return null;
+
+      const processedBytes = await materializeBlobBytes(processedBlob);
+      const ramProcessedBlob = new Blob([processedBytes], {
+        type: processedBlob.type || 'image/jpeg'
+      });
+      const dims = await resolveBlobDimensions(
+        ramProcessedBlob,
+        sourcePage.width || page.width || 0,
+        sourcePage.height || page.height || 0
+      );
+
+      let bytes = processedBytes;
+      if (sourcePage.originalBlob && dims.width > 0 && dims.height > 0 && shouldUseGrayscaleForOcr(sourcePage.filter)) {
+        try {
+          const originalBytes = await materializeBlobBytes(sourcePage.originalBlob);
+          const ramOriginalBlob = new Blob([originalBytes], {
+            type: sourcePage.originalBlob.type || 'image/jpeg'
+          });
+          const grayBlob = await renderOcrGrayscaleBlob(ramOriginalBlob, {
+            corners: sourcePage.corners,
+            rotation: sourcePage.rotation,
+            width: dims.width,
+            height: dims.height
+          });
+          bytes = await materializeBlobBytes(grayBlob);
+        } catch {
+          // Fallback seguro: grayscale é otimização — nunca derruba o OCR
+          bytes = processedBytes;
+        }
+      }
+
+      return { sourcePage, bytes, processedBytes, dims };
+    } catch (error) {
+      lastError = error;
+      if (!isImageReadError(error) || attempt === 1) throw error;
+      // Code=8/NotFoundError: uma re-leitura limpa do IndexedDB antes de abortar
+    }
+  }
+
+  throw lastError || new Error('Não foi possível ler a imagem da página.');
+}
+
+/**
  * Controlador de execução OCR sequencial com cancelamento e proteção contra minimização mobile.
  */
 export class OcrRunner {
@@ -181,11 +278,12 @@ export class OcrRunner {
    * @param {{
    *   lang?: 'por'|'por+eng',
    *   onProgress?: (info: { percent: number, statusText: string, currentPage: number, totalPages: number }) => void,
-   *   onPageDone?: (pageId: string, ocrData: object, pageIndex: number) => Promise<void>|void
+   *   onPageDone?: (pageId: string, ocrData: object, pageIndex: number) => Promise<void>|void,
+   *   loadPageSource?: (pageId: string) => Promise<object|null>
    * }} [options]
    * @returns {Promise<Map<string, object>>} Mapa pageId -> ocrData estruturado (com words/lines/bbox)
    */
-  async runSequential(pages, { lang = OCR_LANGUAGES.POR, onProgress, onPageDone } = {}) {
+  async runSequential(pages, { lang = OCR_LANGUAGES.POR, onProgress, onPageDone, loadPageSource } = {}) {
     if (this.isRunning) {
       throw new Error('Já existe um reconhecimento de texto em andamento.');
     }
@@ -308,34 +406,24 @@ export class OcrRunner {
         this._bumpWatchdog();
 
         const page = pages[i];
-        const blob = page.processedBlob || page.originalBlob;
-        if (!blob) continue;
+        if (!page.processedBlob && !page.originalBlob) continue;
 
         report(
           20 + (i / totalPages) * 80,
           totalPages > 1 ? `Reconhecendo página ${i + 1} de ${totalPages}...` : 'Reconhecendo texto...'
         );
 
-        const dims = await resolveBlobDimensions(blob, page.width || 0, page.height || 0);
-
-        // Entrada em tons de cinza suave (em memória, não persistida) para filtros agressivos:
-        // mesmas dimensões do processedBlob => bbox continuam alinhados 1:1 no PDF pesquisavel.
-        let ocrInput = blob;
-        if (page.originalBlob && dims.width > 0 && dims.height > 0 && shouldUseGrayscaleForOcr(page.filter)) {
-          try {
-            ocrInput = await renderOcrGrayscaleBlob(page.originalBlob, {
-              corners: page.corners,
-              rotation: page.rotation,
-              width: dims.width,
-              height: dims.height
-            });
-          } catch {
-            ocrInput = blob;
-          }
-        }
+        // Leitura fresca do IndexedDB + materialização em RAM (Uint8Array):
+        // nunca passar ao tesseract.js um Blob retido de before gravações (WebKit invalida
+        // o handle após put() e o FileReader interno aborta com Code=8). O grayscale suave
+        // (mesmas dimensões do processedBlob => bbox 1:1) e seu fallback vivem em
+        // resolveOcrPageInput; aqui só entra byte[] pronto.
+        const resolved = await resolveOcrPageInput(page, { loadPageSource });
+        if (!resolved) continue;
+        const { bytes: ocrInputBytes, dims } = resolved;
 
         // API Tesseract.js v7: solicitar explicitamente { text: true, blocks: true } para obter palavras, linhas e bbox!
-        const recognizePromise = worker.recognize(ocrInput, {}, { text: true, blocks: true });
+        const recognizePromise = worker.recognize(ocrInputBytes, {}, { text: true, blocks: true });
         const { data } = await Promise.race([recognizePromise, abortPromise]);
 
         if (this.cancelled) throw new Error('OCR_CANCELLED');
@@ -375,6 +463,13 @@ export class OcrRunner {
         );
         toErr.code = 'OCR_TIMEOUT';
         throw toErr;
+      }
+      if (isImageReadError(error)) {
+        const readErr = new Error(
+          'Não foi possível ler a imagem desta página no aparelho. Toque em "Tentar novamente".'
+        );
+        readErr.code = 'OCR_IMAGE_READ_FAILED';
+        throw readErr;
       }
       const translated = translateErrorPtBr(error, '');
       if (translated.startsWith('Recursos offline ausentes') || translated.startsWith('Armazenamento cheio')) {

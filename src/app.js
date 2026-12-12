@@ -12,6 +12,7 @@ import {
   deleteFolder,
   getDocumentWithPages,
   getLocalStats,
+  getPageById,
   getSetting,
   listDocuments,
   listFolders,
@@ -297,9 +298,13 @@ async function handleRunOcr(docId, { replaceEdited = false } = {}) {
     };
     render();
 
+    let ocrOutcome = null;
     try {
       await ocrRunner.runSequential(bundle.pages, {
         lang: state.ocrLang,
+        // Leitura fresca direto do IndexedDB a cada página: regravar o registro após
+        // cada página invalida no WebKit os Blobs retidos em `bundle` (FileReader Code=8)
+        loadPageSource: (pageId) => getPageById(pageId),
         onProgress: ({ percent, statusText }) => {
           if (state.view !== 'viewer' || state.currentDocBundle?.document?.id !== docId) return;
           state.ocrState.percent = percent;
@@ -319,32 +324,52 @@ async function handleRunOcr(docId, { replaceEdited = false } = {}) {
               (prevOcr.editedText.trim().length > 0 && prevOcr.editedText !== prevOcr.text));
           const nextOcrData = hasCustomEdit ? { ...ocrData, editedText: prevOcr.editedText, userEdited: true } : ocrData;
           if (!hasCustomEdit) state.ocrDrafts.delete(pageId);
-          // Salva incrementalmente página a página para não perder progresso se o celular minimizar o app
-          const updated = await savePagesOcr(docId, new Map([[pageId, nextOcrData]]));
+          // Salva incrementalmente página a página para não perder progresso se o celular minimizar o app.
+          // Não adotar `updated` em state: seus Blobs foram lidos dentro da transação de escrita
+          // (handle frágil no WebKit). Merge apenas do ocrData em memória; Blobs são recarregados
+          // no finally, em transação readonly limpa.
+          await savePagesOcr(docId, new Map([[pageId, nextOcrData]]));
           if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
-            state.currentDocBundle = updated;
+            const currentPage = state.currentDocBundle.pages?.find((p) => p.id === pageId);
+            if (currentPage) currentPage.ocrData = nextOcrData;
           }
         }
       });
 
+      ocrOutcome = 'success';
       state.ocrState = { running: false, percent: 100, statusText: '', error: '' };
-      if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
-        state.currentDocBundle = await getDocumentWithPages(docId);
-        showToast('Texto reconhecido e salvo localmente!');
-        render();
-      }
     } catch (error) {
       const isCancelled = error?.code === 'OCR_CANCELLED';
+      ocrOutcome = isCancelled ? 'cancelled' : 'error';
       state.ocrState = {
         running: false,
         percent: 0,
         statusText: '',
         error: isCancelled ? '' : translateErrorPtBr(error, 'Erro ao executar OCR local.')
       };
+    } finally {
+      // Sucesso, erro ou cancelamento: recarrega o bundle do IndexedDB (readonly limpo)
+      // se o mesmo documento ainda estiver aberto — nunca manter Blobs de handle obsoleto
+      // ao voltar para a aba "Páginas" ou gerar o PDF.
       if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
-        state.currentDocBundle = await getDocumentWithPages(docId);
-        showToast(isCancelled ? 'OCR cancelado.' : 'OCR interrompido.');
-        render();
+        try {
+          const fresh = await getDocumentWithPages(docId);
+          if (fresh && state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
+            state.currentDocBundle = fresh;
+          }
+        } catch {
+          // Mantém o bundle em memória se a recarga falhar
+        }
+        if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
+          showToast(
+            ocrOutcome === 'success'
+              ? 'Texto reconhecido e salvo localmente!'
+              : ocrOutcome === 'cancelled'
+                ? 'OCR cancelado.'
+                : 'OCR interrompido.'
+          );
+          render();
+        }
       }
     }
   } finally {
@@ -841,10 +866,11 @@ function render() {
         onCancelOcr: handleCancelOcr,
         onSavePageOcrText: async (docId, pageId, editedText) => {
           if (ocrStarting || ocrRunner.isRunning || state.ocrState.running) return;
-          const updated = await updatePageEditedOcrText(docId, pageId, editedText);
+          await updatePageEditedOcrText(docId, pageId, editedText);
           if (state.view !== 'viewer' || state.currentDocBundle?.document?.id !== docId) return;
           state.ocrDrafts.delete(pageId);
-          state.currentDocBundle = updated;
+          // Recarga readonly limpa: não adotar Blobs lidos dentro da transação de escrita (WebKit)
+          state.currentDocBundle = await getDocumentWithPages(docId);
           showToast('Texto salvo para cópia e busca local no app!');
           render();
         },
