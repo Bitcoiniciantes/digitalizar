@@ -13,6 +13,26 @@ import { escapeHtml, formatBytes } from '../utils/fileUtils.js';
 import { OCR_LANGUAGES } from '../ocr/ocrEngine.js';
 
 /**
+ * Núcleo offline realmente pronto: quando o idioma salvo é `por+eng`, o modelo
+ * de inglês também precisa estar em cache para o selo "Pronto para modo avião".
+ * @param {object} offlineStatus
+ * @param {'por'|'por+eng'} ocrLang
+ * @returns {boolean}
+ */
+export function isOfflineCoreReady(offlineStatus, ocrLang) {
+  const eng = offlineStatus?.engines || {};
+  return Boolean(
+    offlineStatus?.appShellReady &&
+      eng.opencv &&
+      eng.ocrCore &&
+      eng.porModel &&
+      eng.pdfFont &&
+      eng.dynamicChunks &&
+      (ocrLang !== OCR_LANGUAGES.POR_ENG || eng.engModel)
+  );
+}
+
+/**
  * @param {{
  *   installState: object,
  *   storageStatus: object,
@@ -97,14 +117,7 @@ export function renderSettingsView({
     : 'Estimativa não suportada neste navegador';
 
   const eng = offlineStatus.engines || {};
-  const allCoreReady = Boolean(
-    offlineStatus.appShellReady &&
-      eng.opencv &&
-      eng.ocrCore &&
-      eng.porModel &&
-      eng.pdfFont &&
-      eng.dynamicChunks
-  );
+  const allCoreReady = isOfflineCoreReady(offlineStatus, ocrLang);
   const offlineBadgeText = allCoreReady
     ? 'Pronto para modo avião'
     : offlineStatus.appShellReady

@@ -307,3 +307,41 @@ export async function ensureEnglishModelCached() {
   await ensureCached(modelCache, '/models/v2/eng.traineddata.gz');
   return 'cached';
 }
+
+/**
+ * Resolve a troca para o idioma `por+eng` sem nunca aprovar a seleção sem o
+ * modelo de inglês confirmado em cache: já em cache vale mesmo offline; caso
+ * contrário só um download com retorno `'cached'` aprova. Qualquer outro
+ * desfecho (offline, sem Cache Storage ou falha de download) mantém `'por'`.
+ * @param {{
+ *   requestedLang?: string,
+ *   hasEngCached?: boolean,
+ *   isOnline?: boolean,
+ *   ensureEnglish?: () => Promise<'cached'|'offline'>
+ * }} [options]
+ * @returns {Promise<{ lang: 'por'|'por+eng', englishCached: boolean }>}
+ */
+export async function resolveOcrLanguageSelection({
+  requestedLang,
+  hasEngCached = false,
+  isOnline = true,
+  ensureEnglish = ensureEnglishModelCached
+} = {}) {
+  if (requestedLang !== 'por+eng') {
+    return { lang: 'por', englishCached: false };
+  }
+  if (hasEngCached) {
+    return { lang: 'por+eng', englishCached: true };
+  }
+  if (!isOnline) {
+    return { lang: 'por', englishCached: false };
+  }
+  try {
+    const result = await ensureEnglish();
+    return result === 'cached'
+      ? { lang: 'por+eng', englishCached: true }
+      : { lang: 'por', englishCached: false };
+  } catch {
+    return { lang: 'por', englishCached: false };
+  }
+}

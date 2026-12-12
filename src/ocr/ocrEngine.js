@@ -90,6 +90,23 @@ export function getTesseractCorePath(coreDir, { simdSupported = false } = {}) {
 }
 
 /**
+ * Identifica falha de carregamento do modelo de inglês (`eng.traineddata`) na
+ * criação do worker — ex.: "Network error while fetching …/eng.traineddata.gz.
+ * Response code: 404", mensagem real do tesseract.js ao baixar o idioma.
+ * Erros genéricos (WASM, cancelamento, imagem, armazenamento) não casam.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+export function isEnglishModelLoadError(error) {
+  const msg = typeof error === 'string' ? error : String(error?.message || error || '');
+  if (!msg) return false;
+  return (
+    /eng\.traineddata/i.test(msg) ||
+    (/\beng\b/i.test(msg) && /(traineddata|language|model|fetching|download|load)/i.test(msg))
+  );
+}
+
+/**
  * Descobre as dimensões reais de um Blob de imagem (para registrar imageWidth/imageHeight exatos junto ao bbox).
  * @param {Blob} blob
  * @param {number} fallbackW
@@ -330,11 +347,15 @@ export class OcrRunner {
    *   lang?: 'por'|'por+eng',
    *   onProgress?: (info: { percent: number, statusText: string, currentPage: number, totalPages: number }) => void,
    *   onPageDone?: (pageId: string, ocrData: object, pageIndex: number) => Promise<void>|void,
-   *   loadPageSource?: (pageId: string) => Promise<object|null>
+   *   loadPageSource?: (pageId: string) => Promise<object|null>,
+   *   onLanguageFallback?: (info: { fromLang: string, toLang: string }) => void
    * }} [options]
    * @returns {Promise<Map<string, object>>} Mapa pageId -> ocrData estruturado (com words/lines/bbox)
    */
-  async runSequential(pages, { lang = OCR_LANGUAGES.POR, onProgress, onPageDone, loadPageSource } = {}) {
+  async runSequential(
+    pages,
+    { lang = OCR_LANGUAGES.POR, onProgress, onPageDone, loadPageSource, onLanguageFallback } = {}
+  ) {
     if (this.isRunning) {
       throw new Error('Já existe um reconhecimento de texto em andamento.');
     }
@@ -398,57 +419,84 @@ export class OcrRunner {
       }
       paths.corePath = getTesseractCorePath(paths.corePath, { simdSupported });
       if (this.cancelled) throw new Error('OCR_CANCELLED');
-      let workerInitError = null;
 
-      const workerPromise = createWorker(safeLang, OEM.LSTM_ONLY, {
-        workerPath: paths.workerPath,
-        corePath: paths.corePath,
-        langPath: paths.langPath,
-        workerBlobURL: false,
-        gzip: true,
-        cacheMethod: 'none', // Cache unificado via Workbox Cache Storage (evita duplicação no IndexedDB)
-        logger: (msg) => {
-          if (this.cancelled || !msg) return;
-          this._bumpWatchdog();
-          const p = Number(msg.progress) || 0;
-          const statusText = translateOcrStatus(msg.status, currentPageIndex + 1, totalPages);
+      const spawnWorker = async (workerLang) => {
+        let workerInitError = null;
 
-          if (msg.status === 'recognizing text') {
-            // 20% reservado para inicialização + 80% distribuído entre as páginas sequenciais
-            const base = 20 + (currentPageIndex / totalPages) * 80;
-            const span = (1 / totalPages) * 80;
-            report(base + p * span, statusText);
-          } else {
-            report(5 + p * 15, statusText);
+        const workerPromise = createWorker(workerLang, OEM.LSTM_ONLY, {
+          workerPath: paths.workerPath,
+          corePath: paths.corePath,
+          langPath: paths.langPath,
+          workerBlobURL: false,
+          gzip: true,
+          cacheMethod: 'none', // Cache unificado via Workbox Cache Storage (evita duplicação no IndexedDB)
+          logger: (msg) => {
+            if (this.cancelled || !msg) return;
+            this._bumpWatchdog();
+            const p = Number(msg.progress) || 0;
+            const statusText = translateOcrStatus(msg.status, currentPageIndex + 1, totalPages);
+
+            if (msg.status === 'recognizing text') {
+              // 20% reservado para inicialização + 80% distribuído entre as páginas sequenciais
+              const base = 20 + (currentPageIndex / totalPages) * 80;
+              const span = (1 / totalPages) * 80;
+              report(base + p * span, statusText);
+            } else {
+              report(5 + p * 15, statusText);
+            }
+          },
+          errorHandler: (err) => {
+            workerInitError = err;
           }
-        },
-        errorHandler: (err) => {
-          workerInitError = err;
-        }
-      });
+        });
 
-      ocrWorkerStats.spawned += 1;
-      workerPromise.then(
-        (w) => {
-          if (this.cancelled || runFinalized) {
-            Promise.resolve(w.terminate())
-              .catch(() => {})
-              .finally(() => {
-                ocrWorkerStats.terminated += 1;
-              });
-          } else {
-            this.activeWorker = w;
+        ocrWorkerStats.spawned += 1;
+        workerPromise.then(
+          (w) => {
+            if (this.cancelled || runFinalized) {
+              Promise.resolve(w.terminate())
+                .catch(() => {})
+                .finally(() => {
+                  ocrWorkerStats.terminated += 1;
+                });
+            } else {
+              this.activeWorker = w;
+            }
+          },
+          () => {
+            ocrWorkerStats.terminated += 1;
           }
-        },
-        () => {
-          ocrWorkerStats.terminated += 1;
+        );
+
+        const spawnedWorker = await Promise.race([workerPromise, abortPromise]);
+
+        if (this.cancelled) throw new Error('OCR_CANCELLED');
+        if (workerInitError) throw new Error(String(workerInitError));
+        return spawnedWorker;
+      };
+
+      let effectiveLang = safeLang;
+      let worker;
+      try {
+        worker = await spawnWorker(safeLang);
+      } catch (firstError) {
+        // Só a falha de carregamento do modelo `eng` cai uma vez para `por`;
+        // cancelamento e qualquer outro erro propagam sem fallback.
+        if (
+          this.cancelled ||
+          firstError?.message === 'OCR_CANCELLED' ||
+          safeLang !== OCR_LANGUAGES.POR_ENG ||
+          !isEnglishModelLoadError(firstError)
+        ) {
+          throw firstError;
         }
-      );
-
-      const worker = await Promise.race([workerPromise, abortPromise]);
-
-      if (this.cancelled) throw new Error('OCR_CANCELLED');
-      if (workerInitError) throw new Error(String(workerInitError));
+        await this._terminateWorker();
+        effectiveLang = OCR_LANGUAGES.POR;
+        if (typeof onLanguageFallback === 'function') {
+          onLanguageFallback({ fromLang: safeLang, toLang: effectiveLang });
+        }
+        worker = await spawnWorker(effectiveLang);
+      }
 
       // Fila sequencial estrita: 1 página por vez para proteger RAM no iPhone/Android
       for (let i = 0; i < totalPages; i++) {
@@ -480,7 +528,7 @@ export class OcrRunner {
         if (this.cancelled) throw new Error('OCR_CANCELLED');
 
         const ocrData = normalizeTesseractResult(data, {
-          lang: safeLang,
+          lang: effectiveLang,
           imageWidth: dims.width,
           imageHeight: dims.height
         });

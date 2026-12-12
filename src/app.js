@@ -24,7 +24,7 @@ import {
 } from './database/documentRepository.js';
 import { exportLocalBackupZip, restoreLocalBackupZip } from './database/backupService.js';
 import { InstallController } from './pwa/installGuide.js';
-import { ensureEnglishModelCached, getOfflineCacheStatus, listMissingOfflineAssets, prepareOfflineUsage } from './pwa/offlineAssets.js';
+import { getOfflineCacheStatus, listMissingOfflineAssets, prepareOfflineUsage, resolveOcrLanguageSelection } from './pwa/offlineAssets.js';
 import { processGalleryFiles } from './camera/galleryService.js';
 import { ScanSession } from './scanner/scanner.js';
 import { OCR_LANGUAGES, OcrRunner } from './ocr/ocrEngine.js';
@@ -299,9 +299,14 @@ async function handleRunOcr(docId, { replaceEdited = false } = {}) {
     render();
 
     let ocrOutcome = null;
+    // Fallback por+eng → por sinalizado pelo runner: toast uma única vez nesta execução
+    let ocrLanguageFallback = false;
     try {
       await ocrRunner.runSequential(bundle.pages, {
         lang: state.ocrLang,
+        onLanguageFallback: () => {
+          ocrLanguageFallback = true;
+        },
         // Leitura fresca direto do IndexedDB a cada página: regravar o registro após
         // cada página invalida no WebKit os Blobs retidos em `bundle` (FileReader Code=8)
         loadPageSource: (pageId) => getPageById(pageId),
@@ -369,7 +374,9 @@ async function handleRunOcr(docId, { replaceEdited = false } = {}) {
         if (state.view === 'viewer' && state.currentDocBundle?.document?.id === docId) {
           showToast(
             ocrOutcome === 'success'
-              ? 'Texto reconhecido e salvo localmente!'
+              ? ocrLanguageFallback
+                ? 'Modelo de inglês indisponível: reconhecimento feito só em português.'
+                : 'Texto reconhecido e salvo localmente!'
               : ocrOutcome === 'cancelled'
                 ? 'OCR cancelado.'
                 : 'OCR interrompido.'
@@ -946,28 +953,44 @@ function render() {
         onBack: () => navigate('home'),
         onOpenInstallGuide: openInstallGuide,
         onChangeOcrLang: async (lang) => {
-          state.ocrLang = lang;
-          if (lang === OCR_LANGUAGES.POR_ENG) {
-            const online = typeof navigator === 'undefined' || navigator.onLine;
-            if (online) {
-              showToast('OCR definido para Português + Inglês. Baixando modelo de inglês para uso offline...');
-              ensureEnglishModelCached()
-                .then(async () => {
-                  showToast('Modelo de inglês salvo para uso offline.');
-                  if (state.view === 'settings') {
-                    state.offlineStatus = await getOfflineCacheStatus();
-                    render();
-                  }
-                })
-                .catch(() => showToast('Não foi possível baixar o modelo de inglês agora. Tente "Preparar uso offline" depois.'));
-            } else {
-              showToast('OCR por+eng definido, mas você está offline: o modelo de inglês ainda não está salvo. Conecte-se e use "Preparar uso offline".');
-            }
-          } else {
+          if (lang !== OCR_LANGUAGES.POR_ENG) {
+            state.ocrLang = OCR_LANGUAGES.POR;
             showToast('OCR definido para Português.');
+            render();
+            await setSetting(SETTING_OCR_LANG, OCR_LANGUAGES.POR);
+            return;
+          }
+
+          // `por+eng` só é aplicado e gravado com o modelo `eng` confirmado em
+          // cache (já presente vale mesmo offline); sem isso, mantém `por`.
+          const currentStatus = await getOfflineCacheStatus();
+          state.offlineStatus = currentStatus;
+          const hasEngCached = Boolean(currentStatus.engines?.engModel);
+          const online = typeof navigator === 'undefined' || navigator.onLine;
+          if (!hasEngCached && online) {
+            showToast('Baixando modelo de inglês para uso offline...');
+          }
+          const selection = await resolveOcrLanguageSelection({
+            requestedLang: lang,
+            hasEngCached,
+            isOnline: online
+          });
+
+          if (selection.lang !== OCR_LANGUAGES.POR_ENG || !selection.englishCached) {
+            state.ocrLang = OCR_LANGUAGES.POR;
+            showToast('Não foi possível baixar o modelo de inglês. Conecte-se à internet e tente de novo.');
+            render();
+            await setSetting(SETTING_OCR_LANG, OCR_LANGUAGES.POR);
+            return;
+          }
+
+          state.ocrLang = OCR_LANGUAGES.POR_ENG;
+          showToast(hasEngCached ? 'OCR definido para Português + Inglês.' : 'Modelo de inglês salvo para uso offline.');
+          if (!hasEngCached) {
+            state.offlineStatus = await getOfflineCacheStatus();
           }
           render();
-          await setSetting(SETTING_OCR_LANG, lang);
+          await setSetting(SETTING_OCR_LANG, OCR_LANGUAGES.POR_ENG);
         },
         onPrepareOffline: handlePrepareOffline,
         onExportBackup: handleExportBackup,

@@ -313,8 +313,14 @@ async function run() {
     assert.ok(cacheAudit.includes('/models/v2/por.traineddata.gz'), 'Cache offline deve conter por.traineddata.gz');
     assert.equal(cacheAudit.includes('/models/v2/eng.traineddata.gz'), false, 'Cache offline não deve baixar eng quando desativado');
 
-    // Alterna para por+eng nas Configurações
+    // Alterna para por+eng nas Configurações (a seleção só é aplicada após o download do modelo eng)
     await page.click('[data-testid="ocr-lang-por-eng"]');
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="ocr-lang-por-eng"]')?.getAttribute('aria-pressed') === 'true',
+      null,
+      { timeout: 30000 }
+    );
     assert.equal(await page.getAttribute('[data-testid="ocr-lang-por-eng"]', 'aria-pressed'), 'true');
 
     assert.equal(externalRequests.length, 0, `Requisições externas proibidas: ${externalRequests.join(', ')}`);
